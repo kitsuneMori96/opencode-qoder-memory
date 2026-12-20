@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -390,5 +390,93 @@ describe("MemoryStore search and mirror", () => {
     // Different spellings of the same directory resolve to one scope key.
     assert.equal(normalizeProjectKey(path.join(projectDir, ".", "sub", "..")), key);
     assert.equal(normalizeProjectKey(projectDir.toUpperCase()), key);
+  });
+
+  it("shares project scope across processes through OpenCode project.id mapping", () => {
+    const dirA = tempDir("ocmem-map-a-");
+    const dirB = tempDir("ocmem-map-b-");
+    try {
+      // Plugin opens the store first with OpenCode's project.id.
+      const pluginStore = new MemoryStore({
+        home,
+        projectDir: dirA,
+        projectId: "prj_abc123",
+        env: { OPENCODE_MEMORY_FILES: "0" },
+      });
+      assert.equal(pluginStore.projectKey, "id:prj_abc123");
+      pluginStore.createMemory({
+        title: "项目使用 Bun",
+        content: "这个项目用 Bun 运行测试。",
+        keywords: "Bun, 测试",
+        category: "project_tech_stack",
+      });
+
+      // MCP server started later (only knows cwd) resolves the same scope.
+      const mcpStore = new MemoryStore({ home, projectDir: dirA, env: { OPENCODE_MEMORY_FILES: "0" } });
+      assert.equal(mcpStore.projectKey, "id:prj_abc123");
+      assert.equal(mcpStore.getOverview().total, 1);
+
+      // A server that opened before the plugin registered can refresh lazily.
+      const early = new MemoryStore({ home, projectDir: dirB, env: { OPENCODE_MEMORY_FILES: "0" } });
+      const before = early.projectKey;
+      assert.notEqual(before, "id:prj_abc123");
+      const pluginB = new MemoryStore({
+        home,
+        projectDir: dirB,
+        projectId: "prj_abc123",
+        env: { OPENCODE_MEMORY_FILES: "0" },
+      });
+      pluginB.close();
+      assert.equal(early.refreshProjectIdentity(), true);
+      assert.equal(early.projectKey, "id:prj_abc123");
+      assert.equal(early.getOverview().total, 1);
+      early.close();
+      mcpStore.close();
+      pluginStore.close();
+    } finally {
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to git root + origin remote for project scope", () => {
+    const repoA = tempDir("ocmem-git-a-");
+    const repoB = tempDir("ocmem-git-b-");
+    try {
+      const writeRepo = (root, remote) => {
+        mkdirSync(path.join(root, ".git"), { recursive: true });
+        mkdirSync(path.join(root, "src", "deep"), { recursive: true });
+        writeFileSync(
+          path.join(root, ".git", "config"),
+          `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+        );
+      };
+      writeRepo(repoA, "git@github.com:Example/Shared.git");
+      writeRepo(repoB, "https://github.com/example/shared");
+      const a = new MemoryStore({
+        home,
+        projectDir: path.join(repoA, "src", "deep"),
+        env: { OPENCODE_MEMORY_FILES: "0" },
+      });
+      const b = new MemoryStore({ home, projectDir: repoB, env: { OPENCODE_MEMORY_FILES: "0" } });
+      try {
+        assert.match(a.projectKey, /^git:[0-9a-f]{16}$/);
+        // scp-style and https remotes of the same repo normalize identically.
+        assert.equal(a.projectKey, b.projectKey);
+        a.createMemory({
+          title: "仓库约定",
+          content: "提交信息使用中文 conventional commits。",
+          keywords: "提交, 约定",
+          category: "project_engineering_configuration",
+        });
+        assert.equal(b.getOverview().total, 1);
+      } finally {
+        a.close();
+        b.close();
+      }
+    } finally {
+      rmSync(repoA, { recursive: true, force: true });
+      rmSync(repoB, { recursive: true, force: true });
+    }
   });
 });

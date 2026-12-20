@@ -34,6 +34,7 @@ function okResult(text) {
 export async function executeTool(store, name, args = {}) {
   const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   try {
+    store.refreshProjectIdentity?.();
     if (name === "GetMemory") {
       const titles = input.titles;
       if (!Array.isArray(titles)) throw new MemoryError("titles is required and must be an array of strings");
@@ -86,6 +87,7 @@ export function createMcpServer(store) {
     try {
       switch (method) {
         case "initialize": {
+          store.refreshProjectIdentity?.();
           const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion : DEFAULT_PROTOCOL;
           const result = {
             protocolVersion: requested,

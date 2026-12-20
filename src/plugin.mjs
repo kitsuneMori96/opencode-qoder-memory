@@ -268,8 +268,9 @@ function buildReflectionPrompt(store, transcript) {
     "Rules:",
     "- Save: explicit or repeated user preferences/corrections/communication style; lasting decisions and their reasons; stable project facts (architecture, stack, environment, conventions); reusable workflow/diagnosis lessons; user's long-term goals.",
     "- Do NOT save: transient task details, obvious facts, things already covered by an existing memory (update that id instead), raw conversation logs, secrets, API keys, tokens, passwords, private identifiers, or speculative guesses.",
-    '- source="user" only when the user explicitly stated or confirmed the preference/decision/requirement; otherwise source="auto".',
-    "- scopeKind: global for user profile / communication style / general behavior rules; project for project-specific facts, decisions and lessons. Omit scopeKind unless needed; store defaults by category.",
+    "- source=\"user\" only when the user explicitly stated or confirmed the preference/decision/requirement; otherwise source=\"auto\".",
+    "- Scope rule: decide what the fact is ABOUT. If it describes the user as a person or their own equipment — identity, aliases/terminology and what words mean to them (e.g. \"go\" means their Surface Go laptop, which is slow), devices/environment they own, communication style, habits, long-term goals, general quality preferences — use a global user-profile category (user_information, user_habit, communication_style, user_goal, behavior_specification, ...) so it is shared across every project. If it is about this repository/project specifically — architecture, tech stack, build/test commands, project conventions, project-specific decisions — use a project category. A user's device, alias or performance constraint is global, not project.",
+    "- Omit scopeKind unless needed; category defaults route user-profile/behavior categories to global and other categories to project.",
     "- Prefer few high-quality memories (0-4); if nothing durable happened return memories: [].",
     "- Update existing memory by id when the new information refines the same topic; keep the whole content self-contained and preserve unaffected parts.",
     "- summary: a concise task summary of what was worked on, decisions made, files/changes and next steps (or null if trivial).",
@@ -402,30 +403,80 @@ export default {
     }
     let store;
     try {
+      const location = ctx.location ?? {};
+      const project = location.project ?? {};
       store = new MemoryStore({
-        projectDir: ctx.location?.directory || ctx.location?.project?.directory || process.cwd(),
+        projectDir: location.directory || project.directory || process.cwd(),
+        projectCanonical: project.canonical || null,
+        projectId: project.id || null,
         mode: process.env.OPENCODE_MEMORY_MODE || "coding",
       });
     } catch (err) {
       logError("failed to initialize store:", err?.message ?? err);
       return async () => {};
     }
-    logDebug("plugin loaded", { project: store.projectDir, home: store.home, mode: store.mode });
+    logDebug("plugin loaded", {
+      project: store.projectDir,
+      projectKey: store.projectKey,
+      projectId: store.projectId ?? null,
+      home: store.home,
+      mode: store.mode,
+    });
 
     const sessions = new Map();
     const getSessionState = (sessionID) => {
       let st = sessions.get(sessionID);
       if (!st) {
+        if (sessions.size >= 300) {
+          const oldest = sessions.keys().next().value;
+          if (oldest !== undefined) sessions.delete(oldest);
+        }
         st = {
-          overviewSent: false,
+          // Stable system block (overview + guidance) pushed on EVERY request
+          // so the provider prefix cache stays valid; refreshed only on a new
+          // user turn when the overview version changes.
+          systemText: null,
           overviewVersion: null,
-          guidanceSent: false,
-          injected: new Map(),
-          lastTurnKey: null,
+          // Last user turn key and the recall block computed for that turn.
+          // The block is attached to the turn's user message on every request
+          // in the turn (tool-loop continuations reuse it verbatim).
+          turnKey: null,
+          turnBlock: "",
+          turnMemoryIds: [],
         };
         sessions.set(sessionID, st);
       }
       return st;
+    };
+
+    // Attach transient text to the current turn's user message so the
+    // conversation prefix (including this block) stays cacheable across
+    // tool-loop steps, instead of mutating the system prompt every request.
+    const attachToTurn = (messages, lastUserIndex, text) => {
+      const msg = messages[lastUserIndex];
+      if (!msg) return false;
+      const part = { type: "text", text };
+      if (Array.isArray(msg.content)) {
+        const next = { ...msg, content: [...msg.content, part] };
+        try {
+          messages[lastUserIndex] = next;
+          return true;
+        } catch {
+          // fall through to in-place / appended message
+        }
+        try {
+          msg.content.push(part);
+          return true;
+        } catch {
+          // fall through
+        }
+      }
+      try {
+        messages.push({ role: "user", content: [part] });
+        return true;
+      } catch {
+        return false;
+      }
     };
 
     const cleanupFns = [];
@@ -448,58 +499,84 @@ export default {
               lastUser == null
                 ? null
                 : `${lastUser.id ?? `${lastUserIndex}:${userText.length}:${userText.slice(0, 48)}`}`;
-            const isNewUserTurn = turnKey != null && turnKey !== st.lastTurnKey;
-            const overviewVersion = store.getOverviewVersion();
+            const isNewUserTurn = turnKey != null && turnKey !== st.turnKey;
 
-            let includeOverview = false;
-            if (!st.overviewSent) {
-              includeOverview = true;
-            } else if (st.overviewVersion !== overviewVersion && isNewUserTurn) {
-              includeOverview = true;
-            }
-
-            const newMemories = [];
-            if (isNewUserTurn && userText) {
-              st.lastTurnKey = turnKey;
-              const trivial = /^(ok(ay)?|thanks?( you)?|好的?|嗯+|谢谢|继续|可以|行|yes|no|好|收到|明白了?)[!！。.?\s]*$/i.test(userText);
+            // Recall relevant memories once per user turn. The rendered block
+            // is reused verbatim for every request in the turn (including
+            // tool-loop continuations) so it never churns the prompt cache.
+            if (isNewUserTurn) {
+              st.turnKey = turnKey;
+              st.turnBlock = "";
+              st.turnMemoryIds = [];
+              const trivial =
+                /^(ok(ay)?|thanks?( you)?|好的?|嗯+|谢谢|继续|可以|行|yes|no|好|收到|明白了?)[!！。.?\s]*$/i.test(
+                  userText,
+                );
               if (userText.length >= 4 && !trivial) {
                 const result = await store.searchMemory({ query: userText, limit: 6 });
+                const selected = [];
+                const seen = new Set();
                 for (const item of result.longTerm) {
                   const m = item.memory ?? item;
-                  const prev = st.injected.get(m.id);
-                  if (prev && prev === m.updatedAt) continue;
+                  if (seen.has(m.id)) continue;
                   const strongFts = item.matchedBy?.includes("fts");
                   const strongVec = (item.vecSim ?? 0) >= 0.35;
                   if (!strongFts && !strongVec) continue;
-                  newMemories.push(m);
-                  st.injected.set(m.id, m.updatedAt);
-                  if (newMemories.length >= 4) break;
+                  seen.add(m.id);
+                  selected.push(m);
+                  if (selected.length >= 4) break;
+                }
+                if (selected.length > 0) {
+                  st.turnBlock = buildContextBlock({
+                    mode: store.mode,
+                    memories: selected,
+                    includeOverview: false,
+                    includeWriteGuidance: false,
+                    note: "Relevant memories recalled for the current message (apply when relevant; ignore if not):",
+                  });
+                  st.turnMemoryIds = selected.map((m) => m.id);
                 }
               }
             }
 
-            if (!includeOverview && newMemories.length === 0) return;
-
-            const includeGuidance = !st.guidanceSent || includeOverview;
-            const overviewText = includeOverview ? renderOverview(store, store.getOverview()) : null;
-            const block = buildContextBlock({
-              mode: store.mode,
-              overviewText,
-              memories: newMemories,
-              includeOverview,
-              includeWriteGuidance: includeGuidance,
-            });
-            event.system.push({ type: "text", text: block });
-            if (includeOverview) {
-              st.overviewSent = true;
+            // Stable system block: overview + guidance, pushed on EVERY request.
+            // OpenCode rebuilds the system prompt for each model call, so the
+            // exact same text must be present every time to keep the cached
+            // prefix valid. It is refreshed only at the start of a new user
+            // turn when memories changed (never mid tool loop).
+            const overviewVersion = store.getOverviewVersion();
+            let systemRefreshed = false;
+            if (st.systemText == null || (isNewUserTurn && st.overviewVersion !== overviewVersion)) {
+              const overviewText = renderOverview(store, store.getOverview());
+              st.systemText = buildContextBlock({
+                mode: store.mode,
+                overviewText,
+                includeOverview: true,
+                includeWriteGuidance: true,
+              });
               st.overviewVersion = overviewVersion;
+              systemRefreshed = true;
             }
-            st.guidanceSent = true;
-            logDebug("injected context", {
-              sessionID,
-              overview: includeOverview,
-              memories: newMemories.map((m) => m.id),
-            });
+            event.system.push({ type: "text", text: st.systemText });
+
+            // Per-turn recall goes into the turn's user message (transient,
+            // outgoing request only), not into the system prompt: this keeps
+            // the system/tools prefix stable and lets the cached prefix include
+            // the turn's user message across tool-loop steps.
+            let attached = false;
+            if (st.turnBlock && lastUserIndex >= 0) {
+              attached = attachToTurn(messages, lastUserIndex, st.turnBlock);
+            }
+            if (isNewUserTurn || systemRefreshed) {
+              logDebug("injected context", {
+                sessionID,
+                overview: systemRefreshed,
+                memories: st.turnMemoryIds,
+                systemChars: st.systemText.length,
+                recallChars: st.turnBlock.length,
+                attached,
+              });
+            }
           } catch (err) {
             logDebug("context hook failed", err?.message ?? err);
           }
@@ -516,9 +593,11 @@ export default {
         const reg = await ctx.session.hook("compaction", async (event) => {
           const st = sessions.get(event.sessionID);
           if (st) {
-            st.overviewSent = false;
-            st.guidanceSent = false;
-            st.injected.clear();
+            st.systemText = null;
+            st.overviewVersion = null;
+            st.turnKey = null;
+            st.turnBlock = "";
+            st.turnMemoryIds = [];
           }
         });
         cleanupFns.push(() => reg?.dispose?.());

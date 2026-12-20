@@ -128,7 +128,7 @@ describe("OpenCode plugin: context injection", () => {
     store.close();
   }
 
-  it("injects overview, write guidance and recalled memories without duplicates", async () => {
+  it("keeps the system block stable and attaches per-turn recall to the user message", async () => {
     seed();
     const { ctx, hooks } = createFakeCtx({ directory: projectDir });
     const cleanup = await plugin.setup(ctx);
@@ -138,6 +138,13 @@ describe("OpenCode plugin: context injection", () => {
 
       const userMsg = (id, text) => ({ id, role: "user", content: [{ type: "text", text }] });
       const assistantMsg = (id, text) => ({ id, role: "assistant", content: [{ type: "text", text }] });
+      const recallText = (event) => {
+        const last = event.messages[event.messages.length - 1];
+        return last.content
+          .filter((p) => p.type === "text")
+          .map((p) => p.text)
+          .join("\n");
+      };
 
       const event1 = {
         sessionID: "ses_1",
@@ -151,17 +158,27 @@ describe("OpenCode plugin: context injection", () => {
       assert.match(text1, /<memory_overview>/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
-      assert.match(text1, /<recalled_memories>/);
-      assert.match(text1, /用户希望所有回复使用简体中文/);
-      assert.match(text1, /Memory write rule/);
+      assert.match(text1, /Memory write rule|Memory is your persistent long-term context/);
       assert.match(text1, /UpdateMemory/);
+      // Recall is attached to the user message, not to the system prompt.
+      assert.doesNotMatch(text1, /<recalled_memories>/);
+      assert.match(recallText(event1), /<recalled_memories>/);
+      assert.match(recallText(event1), /用户希望所有回复使用简体中文/);
 
-      // Same user message again (e.g. tool-loop step) -> nothing re-injected.
-      const event2 = { ...event1, system: [] };
+      // Same user message again (e.g. tool-loop step): the identical system
+      // block and recall are present again so the prompt prefix stays cached.
+      const event2 = {
+        sessionID: "ses_1",
+        messages: [userMsg("m1", "以后回答请用中文，简洁一点")],
+        system: [],
+      };
       await onContext(event2);
-      assert.equal(event2.system.length, 0);
+      assert.equal(event2.system.length, 1);
+      assert.equal(event2.system[0].text, text1);
+      assert.match(recallText(event2), /用户希望所有回复使用简体中文/);
 
-      // New user message that matches nothing -> nothing injected.
+      // New user message that matches nothing: system stays byte-identical and
+      // no recall is attached.
       const event3 = {
         sessionID: "ses_1",
         messages: [
@@ -172,7 +189,25 @@ describe("OpenCode plugin: context injection", () => {
         system: [],
       };
       await onContext(event3);
-      assert.equal(event3.system.length, 0);
+      assert.equal(event3.system.length, 1);
+      assert.equal(event3.system[0].text, text1);
+      assert.equal(event3.messages[2].content.length, 1);
+
+      // A later turn matching the same memory re-injects it (recall is
+      // transient per turn, never deduped away across turns).
+      const event3b = {
+        sessionID: "ses_1",
+        messages: [
+          userMsg("m1", "以后回答请用中文，简洁一点"),
+          assistantMsg("m2", "好的。"),
+          userMsg("m4", "回复用户时应该用什么语言和语气？"),
+        ],
+        system: [],
+      };
+      await onContext(event3b);
+      assert.equal(event3b.system.length, 1);
+      assert.equal(event3b.system[0].text, text1);
+      assert.match(recallText(event3b), /用户希望所有回复使用简体中文/);
 
       // A brand new session gets the overview again.
       const event4 = {
@@ -184,7 +219,8 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(event4.system.length, 1);
       assert.match(event4.system[0].text, /<memory_overview>/);
 
-      // If a memory is added during the session, the next user turn refreshes the overview.
+      // If a memory is added during the session, the next user turn refreshes
+      // the overview (and the system block changes only at that turn boundary).
       const store = new MemoryStore({ home, projectDir, env: process.env });
       store.createMemory({
         title: "新增的自动记忆",
@@ -195,7 +231,11 @@ describe("OpenCode plugin: context injection", () => {
       store.close();
       const event5 = {
         sessionID: "ses_2",
-        messages: [userMsg("m10", "下一个问题：随便聊聊天气")],
+        messages: [
+          userMsg("m9", "你好，先介绍一下你自己"),
+          assistantMsg("m10a", "你好。"),
+          userMsg("m10", "下一个问题：随便聊聊天气"),
+        ],
         system: [],
       };
       await onContext(event5);

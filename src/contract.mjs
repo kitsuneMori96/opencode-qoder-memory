@@ -39,10 +39,10 @@ export function buildToolDefs(modeInput) {
   const searchMemory = {
     name: "SearchMemory",
     description:
-      "Search persistent long-term memories by topic when you do not have exact titles; if you already have exact titles use GetMemory. " +
+      "Search your persistent long-term memory by topic whenever an answer or action could depend on what the user previously said (preferences, habits, environment, terminology, conventions, past decisions) and you do not have exact titles, or when unsure whether something is stored. " +
       "Returns full bodies of the best-matching long-term memories, then title-only recommendations and related short-term task digests. " +
       "Search queries are hybrid keyword (FTS5) + optional semantic. Previously surfaced memories may be omitted; an empty result does not prove absence. " +
-      "Do not repeat similar queries without new information.",
+      "Use one complete sentence with context. Do not repeat similar queries without new information.",
     inputSchema: {
       type: "object",
       properties: {
@@ -144,8 +144,10 @@ export function buildToolDefs(modeInput) {
 export function buildWriteGuidance(modeInput) {
   const mode = normalizeMode(modeInput);
   return [
-    "Memory write rule: when the user states a lasting preference, correction, decision, project fact or workflow lesson that will matter in future sessions, or explicitly asks you to remember something, save it in the same turn with UpdateMemory (action=\"create\"; use action=\"update\" with the existing id when the topic already exists). Pass source=\"user\" for explicit user intent or confirmed changes; keep autonomous notes source=\"auto\". Never store credentials, secrets, tokens, passwords, private IDs or raw logs. Do not create then re-read to verify.",
-    `Current mode/domain: ${mode}. Call SearchMemory when you need memory by topic; call GetMemory only with exact titles from the directory below.`,
+    "Memory is your persistent long-term context across sessions and projects: a global scope about the user and a project scope about this workspace. Treat it as something you already know, not an external database.",
+    "Reading: whenever an answer or action could depend on what the user has previously told you — their preferences, habits, environment, conventions, terminology or past decisions — and the relevant memory is not already in your context, check the overview and retrieve it (GetMemory with exact titles, or SearchMemory with one complete sentence when unsure) before deciding. Do not assume nothing is stored: overview titles are leads, and a miss does not prove absence. If a word or name could have a user-specific meaning, check before interpreting it. Use your own judgment about when memory matters; do not narrate lookups.",
+    "Writing: when the user explicitly says to remember / save / 记住 / 记下来 / 别忘了 something, you must save it in the same turn with UpdateMemory (source=\"user\"). Even without such a request, proactively save durable information in the same turn instead of waiting for reflection: lasting user preferences, corrections, constraints, decisions and their reasons, reusable lessons, and stable facts. Facts about the user (identity, aliases and terminology, devices/environment, habits, long-term goals) belong to the global scope; facts about this project/repository belong to the project scope. Do not save transient task details, obvious facts, secrets, credentials, private identifiers or raw logs. When unsure whether something is worth keeping, lean toward saving it; update the existing id instead of duplicating.",
+    `Current mode/domain: ${mode}. Use source="user" for explicit user intent or confirmed changes and source="auto" for your own notes; omit scopeKind unless the user's scope intent is explicit.`,
   ].join("\n");
 }
 
@@ -191,8 +193,8 @@ export function buildInstructions(store) {
     `Persistent memory is provided by the local MCP server "${SERVER_NAME}" (tools: SearchMemory, GetMemory, UpdateMemory; under Code Mode call tools.memory.SearchMemory / tools.memory.GetMemory / tools.memory.UpdateMemory). Memory survives across sessions and is shared between the global scope and this project's scope.`,
     "",
     "Reading:",
-    "- Call SearchMemory with one complete sentence when you need memory by topic; call GetMemory only with exact titles listed below.",
-    "- Memory bodies returned by SearchMemory/GetMemory are authoritative notes from earlier sessions; apply them when relevant, but current user instructions and live files win when they conflict.",
+    "- Memory is your own long-term context, not an external database. When an answer or action could depend on the user's prior preferences, habits, environment, terminology, conventions or decisions and the relevant memory is not already in your context, consult the overview below and retrieve it: GetMemory for exact titles, SearchMemory with one complete sentence when unsure.",
+    "- Overview titles are leads; an empty search does not prove absence. Memory bodies are authoritative notes from earlier sessions; apply them when relevant, but current user instructions and live files win when they conflict.",
     "",
     buildWriteGuidance(store.mode),
     "",

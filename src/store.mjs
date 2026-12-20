@@ -7,9 +7,10 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -71,6 +72,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_active_title
   ON memories(scope_kind, scope_key, lower(title)) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_memories_scope
   ON memories(scope_kind, scope_key, status);
+CREATE INDEX IF NOT EXISTS idx_memories_scope_updated
+  ON memories(scope_kind, scope_key, status, updated_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   search_text,
@@ -84,7 +87,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
   INSERT INTO memories_fts(memories_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
 END;
-CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+DROP TRIGGER IF EXISTS memories_au;
+CREATE TRIGGER memories_au AFTER UPDATE OF search_text ON memories BEGIN
   INSERT INTO memories_fts(memories_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
   INSERT INTO memories_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
 END;
@@ -116,7 +120,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS short_term_ad AFTER DELETE ON short_term_memories BEGIN
   INSERT INTO short_term_fts(short_term_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
 END;
-CREATE TRIGGER IF NOT EXISTS short_term_au AFTER UPDATE ON short_term_memories BEGIN
+DROP TRIGGER IF EXISTS short_term_au;
+CREATE TRIGGER short_term_au AFTER UPDATE OF search_text ON short_term_memories BEGIN
   INSERT INTO short_term_fts(short_term_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
   INSERT INTO short_term_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
 END;
@@ -153,6 +158,10 @@ function newId(prefix) {
 }
 
 export function normalizeProjectKey(dir) {
+  return normalizePathForLookup(dir);
+}
+
+function normalizePathForLookup(dir) {
   let resolved = path.resolve(String(dir || process.cwd()));
   // Canonicalize so the same workspace reached through an 8.3 short path, a
   // different drive-letter case, a junction/symlink or a relative path maps to
@@ -169,6 +178,115 @@ export function normalizeProjectKey(dir) {
   resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
   if (process.platform === "win32") resolved = resolved.toLowerCase();
   return resolved || "/";
+}
+
+function projectsFilePath(home) {
+  return path.join(home, "projects.json");
+}
+
+export function readProjectMapping(home) {
+  try {
+    const parsed = JSON.parse(readFileSync(projectsFilePath(home), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Remember the OpenCode project identity (`location.project.id`) for a
+ * directory so the MCP server (which only knows its cwd) resolves the same
+ * project scope as the plugin.
+ */
+export function registerProjectMapping(home, info = {}) {
+  const projectId = info.projectId ? String(info.projectId) : "";
+  if (!projectId) return null;
+  const entry = {
+    projectId,
+    directory: info.directory ? normalizePathForLookup(info.directory) : "",
+    canonical: info.canonical ? normalizePathForLookup(info.canonical) : "",
+    gitRoot: info.gitRoot || null,
+    remote: info.remote || null,
+    updatedAt: nowIso(),
+  };
+  const keys = new Set(
+    [info.directory, info.canonical, info.gitRoot].filter(Boolean).map(normalizePathForLookup),
+  );
+  if (keys.size === 0) return null;
+  try {
+    mkdirSync(home, { recursive: true });
+    const map = readProjectMapping(home);
+    for (const key of keys) map[key] = entry;
+    atomicWrite(projectsFilePath(home), JSON.stringify(map, null, 2));
+  } catch {
+    // Mapping is a convenience for cross-process scope alignment; never fatal.
+  }
+  return entry;
+}
+
+function normalizeRemote(remote) {
+  let s = String(remote ?? "").trim().toLowerCase();
+  if (!s) return "";
+  s = s.replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "").replace(/^([^/:]+):(?!\d)/, "$1/");
+  s = s.replace(/\.git$/, "").replace(/\/+$/, "");
+  return s;
+}
+
+function readGitOriginRemote(gitDir) {
+  const candidates = [path.join(gitDir, "config"), path.join(gitDir, "..", "..", "config")];
+  for (const file of candidates) {
+    try {
+      const text = readFileSync(file, "utf8");
+      const m = /\[remote\s+"origin"\][\s\S]*?^\s*url\s*=\s*(.+)$/mi.exec(text);
+      if (m) return m[1].trim();
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+/** Locate the git repository root for a directory and its origin remote. */
+export function detectGitInfo(dir) {
+  try {
+    let cur = path.resolve(String(dir || process.cwd()));
+    try {
+      cur = realpathSync.native(cur);
+    } catch {
+      // keep literal path
+    }
+    for (let i = 0; i < 64; i += 1) {
+      const dotGit = path.join(cur, ".git");
+      if (existsSync(dotGit)) {
+        let gitDir = dotGit;
+        try {
+          if (statSync(dotGit).isFile()) {
+            const raw = readFileSync(dotGit, "utf8");
+            const m = /^gitdir:\s*(.+)$/mi.exec(raw);
+            if (m) gitDir = path.resolve(cur, m[1].trim());
+          }
+        } catch {
+          // treat as normal .git directory
+        }
+        return {
+          gitRoot: normalizePathForLookup(cur),
+          remote: readGitOriginRemote(gitDir),
+        };
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function projectKeyFromGit(git) {
+  const basis = normalizeRemote(git.remote) || git.gitRoot;
+  const hash = createHash("sha1").update(basis).digest("hex").slice(0, 16);
+  return `git:${hash}`;
 }
 
 function logWarn(...args) {
@@ -217,7 +335,8 @@ export class MemoryStore {
     this.projectDir = path.resolve(
       options.projectDir || env.OPENCODE_MEMORY_PROJECT || process.cwd(),
     );
-    this.projectKey = normalizeProjectKey(this.projectDir);
+    this.projectCanonical = options.projectCanonical ? normalizePathForLookup(options.projectCanonical) : null;
+    this._explicitProjectKey = options.projectKey || env.OPENCODE_MEMORY_PROJECT_KEY || null;
     this.filesEnabled = !["0", "false", "off", "no"].includes(
       String(env.OPENCODE_MEMORY_FILES ?? "1").toLowerCase(),
     );
@@ -227,16 +346,143 @@ export class MemoryStore {
 
     mkdirSync(this.home, { recursive: true });
     mkdirSync(path.dirname(this.dbPath), { recursive: true });
+
+    this.projectId = options.projectId ? String(options.projectId) : null;
+    if (this.projectId && options.registerProject !== false) {
+      const git = detectGitInfo(this.projectDir);
+      registerProjectMapping(this.home, {
+        projectId: this.projectId,
+        directory: this.projectDir,
+        canonical: this.projectCanonical,
+        gitRoot: options.gitRoot || git?.gitRoot || null,
+        remote: options.gitRemote || git?.remote || null,
+      });
+    }
+    this._mappingStamp = this._readMappingStamp();
+    const identity = this._resolveProjectIdentity();
+    this.projectKey = identity.key;
+    this.gitRoot = identity.gitRoot ?? null;
+    this.gitRemote = identity.remote ?? null;
+
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.db.exec("PRAGMA synchronous = NORMAL");
+    this.db.exec("PRAGMA temp_store = MEMORY");
     this.db.exec(SCHEMA);
+    this._stmts = new Map();
+  }
+
+  _prep(sql) {
+    let stmt = this._stmts.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this._stmts.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  _transaction(fn) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+  }
+
+  _readMappingStamp() {
+    try {
+      const st = statSync(projectsFilePath(this.home));
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "";
+    }
+  }
+
+  _resolveProjectIdentity() {
+    const git = detectGitInfo(this.projectDir);
+    if (this._explicitProjectKey) {
+      return {
+        key: String(this._explicitProjectKey),
+        projectId: this.projectId,
+        gitRoot: git?.gitRoot ?? null,
+        remote: git?.remote ?? null,
+      };
+    }
+    const map = readProjectMapping(this.home);
+    const keys = [this.projectDir, this.projectCanonical, git?.gitRoot]
+      .filter(Boolean)
+      .map(normalizePathForLookup);
+    let mapped = null;
+    for (const key of keys) {
+      if (map[key]?.projectId) {
+        mapped = map[key];
+        break;
+      }
+    }
+    if (this.projectId) {
+      return {
+        key: `id:${this.projectId}`,
+        projectId: this.projectId,
+        gitRoot: git?.gitRoot ?? null,
+        remote: git?.remote ?? null,
+      };
+    }
+    if (mapped) {
+      return {
+        key: `id:${mapped.projectId}`,
+        projectId: mapped.projectId,
+        gitRoot: mapped.gitRoot ?? git?.gitRoot ?? null,
+        remote: mapped.remote ?? git?.remote ?? null,
+      };
+    }
+    if (git?.gitRoot) {
+      return {
+        key: projectKeyFromGit(git),
+        projectId: null,
+        gitRoot: git.gitRoot,
+        remote: git.remote ?? null,
+      };
+    }
+    return {
+      key: normalizeProjectKey(this.projectDir),
+      projectId: null,
+      gitRoot: null,
+      remote: null,
+    };
+  }
+
+  /**
+   * Re-resolve the project scope when the shared project mapping changed
+   * (e.g. the plugin registered the OpenCode project.id after this store
+   * opened). Cheap stat check; call before tool operations.
+   */
+  refreshProjectIdentity() {
+    if (this._explicitProjectKey) return false;
+    const stamp = this._readMappingStamp();
+    if (stamp === this._mappingStamp) return false;
+    this._mappingStamp = stamp;
+    const prev = this.projectKey;
+    const identity = this._resolveProjectIdentity();
+    this.projectKey = identity.key;
+    if (identity.projectId) this.projectId = identity.projectId;
+    this.gitRoot = identity.gitRoot ?? this.gitRoot;
+    this.gitRemote = identity.remote ?? this.gitRemote;
+    return prev !== this.projectKey;
   }
 
   close() {
     try {
+      this._stmts?.clear();
       this.db.close();
     } catch {
       // ignore
@@ -343,6 +589,32 @@ export class MemoryStore {
       lastAccessedAt: row.last_accessed_at ?? null,
       accessCount: Number(row.access_count ?? 0),
       searchText: row.search_text,
+    };
+  }
+
+  /** Lightweight projection for overview/related listings (no body). */
+  rowToMemoryLite(row) {
+    if (!row) return null;
+    let usage = [];
+    try {
+      const parsed = JSON.parse(row.usage_scenario || "[]");
+      if (Array.isArray(parsed)) usage = parsed;
+    } catch {
+      usage = [];
+    }
+    return {
+      id: row.id,
+      scopeKind: row.scope_kind,
+      scopeKey: row.scope_key,
+      title: row.title,
+      keywords: splitKeywords(row.keywords),
+      keywordsText: row.keywords,
+      usageScenario: usage,
+      category: row.category,
+      source: row.source,
+      status: "active",
+      createdAt: row.created_at ?? row.updated_at,
+      updatedAt: row.updated_at,
     };
   }
 
@@ -554,7 +826,7 @@ export class MemoryStore {
 
     this.db.prepare(`UPDATE memories SET ${fields.join(", ")} WHERE id = ?`).run(...values);
     const updated = this.getMemoryRow(row.id);
-    this.mirrorUpsert(updated);
+    this.mirrorUpsert(updated, row);
     return {
       success: true,
       id: row.id,
@@ -589,8 +861,10 @@ export class MemoryStore {
         `memory id=${row.id} is user-maintained (source=user) and cannot be deleted with source=auto; pass source="user" with the user's requested deletion`,
       );
     }
-    this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
-    this.db.prepare(`DELETE FROM memory_vectors WHERE memory_id = ?`).run(id);
+    this._transaction(() => {
+      this._prep(`DELETE FROM memories WHERE id = ?`).run(id);
+      this._prep(`DELETE FROM memory_vectors WHERE memory_id = ?`).run(id);
+    });
     this.mirrorRemove(row);
     return {
       success: true,
@@ -600,17 +874,20 @@ export class MemoryStore {
   }
 
   getMemoryRow(id) {
-    return this.db.prepare(`SELECT * FROM memories WHERE id = ?`).get(id);
+    return this._prep(`SELECT * FROM memories WHERE id = ?`).get(id);
   }
 
   touchMemories(ids) {
     if (!ids || ids.length === 0) return;
+    const unique = [...new Set(ids)];
     const now = nowIso();
-    const stmt = this.db.prepare(
-      `UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?`,
-    );
     try {
-      for (const id of ids) stmt.run(now, id);
+      // One statement keeps this atomic and avoids per-row FTS churn (the FTS
+      // trigger only fires when search_text changes).
+      const placeholders = unique.map(() => "?").join(",");
+      this._prep(
+        `UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (${placeholders})`,
+      ).run(now, ...unique);
     } catch (err) {
       logWarn("touch failed", err?.message);
     }
@@ -660,17 +937,14 @@ export class MemoryStore {
 
     const related = [];
     if (keywordPool.size > 0) {
-      const readable = this.db
-        .prepare(
-          `SELECT * FROM memories WHERE status = 'active'
-             AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
-           ORDER BY updated_at DESC LIMIT 300`,
-        )
-        .all(this.projectKey);
-      for (const raw of readable) {
-        const m = this.rowToMemory(raw);
+      const readable = this._prep(
+        `SELECT id, title, keywords, scope_kind, category FROM memories WHERE status = 'active'
+           AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+         ORDER BY updated_at DESC LIMIT 300`,
+      ).all(this.projectKey);
+      for (const m of readable) {
         if (seen.has(m.id)) continue;
-        const hay = `${m.title} ${m.keywords.join(" ")}`.toLowerCase();
+        const hay = `${m.title} ${m.keywords}`.toLowerCase();
         let hit = false;
         for (const k of keywordPool) {
           if (hay.includes(k)) {
@@ -679,7 +953,7 @@ export class MemoryStore {
           }
         }
         if (hit) {
-          related.push({ id: m.id, title: m.title, scopeKind: m.scopeKind, category: m.category });
+          related.push({ id: m.id, title: m.title, scopeKind: m.scope_kind, category: m.category });
           if (related.length >= 5) break;
         }
       }
@@ -687,17 +961,22 @@ export class MemoryStore {
     return { longTerm, shortTerm, missing, related };
   }
 
-  async _vectorCandidates(query, activeRows) {
-    if (!this.embeddingConfig || activeRows.length === 0) return new Map();
+  async _vectorCandidates(query) {
+    if (!this.embeddingConfig) return new Map();
     const qvec = await embedText(query, this.embeddingConfig, {
       timeoutMs: Math.min(this.embeddingConfig.timeoutMs, 4000),
     });
     if (!qvec) return new Map();
-    const activeIds = new Set(activeRows.map((r) => r.id));
-    const vectors = this.db.prepare(`SELECT memory_id, dim, vector FROM memory_vectors`).all();
+    // Join only readable active memories; never materialise every memory body.
+    const vectors = this._prep(
+      `SELECT v.memory_id AS memory_id, v.dim AS dim, v.vector AS vector
+       FROM memory_vectors v JOIN memories m ON m.id = v.memory_id
+       WHERE m.status = 'active'
+         AND (m.scope_kind = 'global' OR (m.scope_kind = 'project' AND m.scope_key = ?))`,
+    ).all(this.projectKey);
     const sims = [];
     for (const v of vectors) {
-      if (!activeIds.has(v.memory_id)) continue;
+      if (v.dim !== qvec.length) continue;
       const vec = fromBlob(v.vector);
       if (!vec || vec.length !== qvec.length) continue;
       const sim = cosineSimilarity(qvec, vec);
@@ -723,36 +1002,27 @@ export class MemoryStore {
     const match = buildMatchQuery(query);
 
     const readableWhere = `(m.scope_kind = 'global' OR (m.scope_kind = 'project' AND m.scope_key = ?))`;
-    const activeRows = this.db
-      .prepare(`SELECT * FROM memories m WHERE m.status = 'active' AND ${readableWhere} LIMIT 5000`)
-      .all(this.projectKey)
-      .map((r) => this.rowToMemory(r));
-    const byId = new Map(activeRows.map((r) => [r.id, r]));
 
     let ftsRows = [];
     if (match) {
       try {
-        ftsRows = this.db
-          .prepare(
-            `SELECT m.id AS id, bm25(memories_fts) AS bm
-             FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
-             WHERE memories_fts MATCH ? AND m.status = 'active' AND ${readableWhere}
-             ORDER BY bm LIMIT 60`,
-          )
-          .all(match, this.projectKey);
+        ftsRows = this._prep(
+          `SELECT m.id AS id, bm25(memories_fts) AS bm
+           FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
+           WHERE memories_fts MATCH ? AND m.status = 'active' AND ${readableWhere}
+           ORDER BY bm LIMIT 60`,
+        ).all(match, this.projectKey);
       } catch (err) {
         logWarn("fts query failed", err?.message);
       }
     }
 
-    const vecMap = await this._vectorCandidates(query, activeRows);
+    const vecMap = await this._vectorCandidates(query);
 
     const scored = new Map();
     ftsRows.forEach((r, i) => {
-      const mem = byId.get(r.id);
-      if (!mem) return;
       scored.set(r.id, {
-        memory: mem,
+        id: r.id,
         score: 1 / (60 + i + 1),
         ftsRank: i + 1,
         vecSim: null,
@@ -760,8 +1030,6 @@ export class MemoryStore {
       });
     });
     for (const [id, v] of vecMap) {
-      const mem = byId.get(id);
-      if (!mem) continue;
       const existing = scored.get(id);
       if (existing) {
         existing.score += 1 / (60 + v.rank);
@@ -769,7 +1037,7 @@ export class MemoryStore {
         existing.matchedBy.push("vector");
       } else {
         scored.set(id, {
-          memory: mem,
+          id,
           score: 1 / (60 + v.rank),
           ftsRank: null,
           vecSim: v.sim,
@@ -777,19 +1045,41 @@ export class MemoryStore {
         });
       }
     }
-    if (extraKeywords.length > 0) {
-      for (const item of scored.values()) {
-        const m = item.memory;
-        const hay = `${m.title}\n${m.keywords.join(" ")}\n${m.usageScenario.join(" ")}\n${m.content}`.toLowerCase();
+
+    // Fetch bodies only for candidates that actually matched (FTS top-60 +
+    // vector top-30), not for the whole memory table.
+    const memById = new Map();
+    const candidateIds = [...scored.keys()];
+    if (candidateIds.length > 0) {
+      const placeholders = candidateIds.map(() => "?").join(",");
+      const rows = this._prep(`SELECT * FROM memories WHERE id IN (${placeholders})`).all(...candidateIds);
+      for (const raw of rows) memById.set(raw.id, this.rowToMemory(raw));
+    }
+
+    const ranked = [];
+    for (const item of scored.values()) {
+      const memory = memById.get(item.id);
+      if (!memory) continue;
+      let score = item.score;
+      const matchedBy = [...item.matchedBy];
+      if (extraKeywords.length > 0) {
+        const hay = `${memory.title}\n${memory.keywords.join(" ")}\n${memory.usageScenario.join(" ")}\n${memory.content}`.toLowerCase();
         let bonusHits = 0;
         for (const k of extraKeywords) if (hay.includes(k)) bonusHits += 1;
         if (bonusHits > 0) {
-          item.score += 0.02 * bonusHits;
-          item.matchedBy.push("keyword");
+          score += 0.02 * bonusHits;
+          matchedBy.push("keyword");
         }
       }
+      ranked.push({
+        memory,
+        score,
+        ftsRank: item.ftsRank,
+        vecSim: item.vecSim,
+        matchedBy,
+      });
     }
-    const ranked = [...scored.values()].sort((a, b) => b.score - a.score);
+    ranked.sort((a, b) => b.score - a.score);
     const longTerm = ranked.slice(0, limit);
     const recommended = ranked
       .slice(limit, limit + 5)
@@ -805,13 +1095,11 @@ export class MemoryStore {
     let shortTerm = [];
     if (match) {
       try {
-        const sts = this.db
-          .prepare(
-            `SELECT s.* FROM short_term_fts JOIN short_term_memories s ON s.rowid = short_term_fts.rowid
-             WHERE short_term_fts MATCH ? AND (s.scope_kind = 'global' OR (s.scope_kind = 'project' AND s.scope_key = ?))
-             ORDER BY bm25(short_term_fts) LIMIT 20`,
-          )
-          .all(match, this.projectKey);
+        const sts = this._prep(
+          `SELECT s.* FROM short_term_fts JOIN short_term_memories s ON s.rowid = short_term_fts.rowid
+           WHERE short_term_fts MATCH ? AND (s.scope_kind = 'global' OR (s.scope_kind = 'project' AND s.scope_key = ?))
+           ORDER BY bm25(short_term_fts) LIMIT 20`,
+        ).all(match, this.projectKey);
         shortTerm = sts
           .map((r) => this.rowToShortTerm(r))
           .filter((s) => {
@@ -921,16 +1209,27 @@ export class MemoryStore {
 
   getOverview(options = {}) {
     const maxTitles = Math.max(0, Number(options.maxTitles ?? this.overviewLimit) || 50);
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM memories
-         WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
-         ORDER BY CASE scope_kind WHEN 'global' THEN 0 ELSE 1 END, updated_at DESC`,
-      )
-      .all(this.projectKey)
-      .map((r) => this.rowToMemory(r));
-    const total = rows.length;
-    const included = maxTitles === 0 ? rows : rows.slice(0, maxTitles);
+    const counts = this._prep(
+      `SELECT scope_kind AS kind, COUNT(*) AS c FROM memories
+       WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+       GROUP BY scope_kind`,
+    ).all(this.projectKey);
+    const scopeCounts = { global: 0, project: 0 };
+    let total = 0;
+    for (const r of counts) {
+      const c = Number(r.c ?? 0);
+      total += c;
+      if (r.kind === "global" || r.kind === "project") scopeCounts[r.kind] = c;
+    }
+    const included = this._prep(
+      `SELECT id, scope_kind, scope_key, title, keywords, usage_scenario, category, source, updated_at
+       FROM memories
+       WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+       ORDER BY CASE scope_kind WHEN 'global' THEN 0 ELSE 1 END, updated_at DESC
+       LIMIT ?`,
+    )
+      .all(this.projectKey, maxTitles === 0 ? -1 : maxTitles)
+      .map((r) => this.rowToMemoryLite(r));
     const build = (scopeKind) => {
       const groups = new Map();
       for (const m of included.filter((x) => x.scopeKind === scopeKind)) {
@@ -941,10 +1240,6 @@ export class MemoryStore {
       return [...groups.entries()].sort(
         (a, b) => (GROUP_ORDER.indexOf(a[0]) + 1 || 99) - (GROUP_ORDER.indexOf(b[0]) + 1 || 99),
       );
-    };
-    const scopeCounts = {
-      global: rows.filter((r) => r.scopeKind === "global").length,
-      project: rows.filter((r) => r.scopeKind === "project").length,
     };
     return {
       projectDir: this.projectDir,
@@ -960,18 +1255,14 @@ export class MemoryStore {
   }
 
   getOverviewVersion() {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM memories
-         WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
-      )
-      .get(this.projectKey);
-    const stm = this.db
-      .prepare(
-        `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM short_term_memories
-         WHERE (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
-      )
-      .get(this.projectKey);
+    const row = this._prep(
+      `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM memories
+       WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
+    ).get(this.projectKey);
+    const stm = this._prep(
+      `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM short_term_memories
+       WHERE (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
+    ).get(this.projectKey);
     return `${row.c}:${row.u}|${stm.c}:${stm.u}`;
   }
 
@@ -1112,23 +1403,30 @@ export class MemoryStore {
     ].join("\n");
   }
 
-  mirrorUpsert(row) {
+  mirrorUpsert(row, previousRow = null) {
     if (!this.filesEnabled || !row) return;
     try {
       const dir = this.scopeDir(row.scope_kind, row.scope_key);
       mkdirSync(dir, { recursive: true });
       const fileName = this.mirrorFileName(row);
-      for (const name of readdirSync(dir)) {
-        if (name !== fileName && name.endsWith(`-${row.id}.md`)) {
+      // Renames are the only case where the old filename differs; no need to
+      // scan the directory on every write.
+      if (previousRow && previousRow.title !== row.title) {
+        const oldFile = path.join(dir, this.mirrorFileName(previousRow));
+        if (oldFile !== path.join(dir, fileName)) {
           try {
-            unlinkSync(path.join(dir, name));
+            unlinkSync(oldFile);
           } catch {
-            // ignore
+            // ignore missing old file
           }
         }
       }
       atomicWrite(path.join(dir, fileName), this.renderMirrorFile(row));
-      this.rebuildMirrorIndex(row.scope_kind, row.scope_key);
+      const indexChanged =
+        !previousRow ||
+        previousRow.title !== row.title ||
+        previousRow.usage_scenario !== row.usage_scenario;
+      if (indexChanged) this.rebuildMirrorIndex(row.scope_kind, row.scope_key);
     } catch (err) {
       logWarn("mirror upsert failed", err?.message);
     }
@@ -1138,16 +1436,10 @@ export class MemoryStore {
     if (!this.filesEnabled || !row) return;
     try {
       const dir = this.scopeDir(row.scope_kind, row.scope_key);
-      if (existsSync(dir)) {
-        for (const name of readdirSync(dir)) {
-          if (name.endsWith(`-${row.id}.md`)) {
-            try {
-              unlinkSync(path.join(dir, name));
-            } catch {
-              // ignore
-            }
-          }
-        }
+      try {
+        unlinkSync(path.join(dir, this.mirrorFileName(row)));
+      } catch {
+        // ignore missing file
       }
       this.rebuildMirrorIndex(row.scope_kind, row.scope_key);
     } catch (err) {
@@ -1162,14 +1454,12 @@ export class MemoryStore {
       mkdirSync(dir, { recursive: true });
       const rows =
         scopeKind === "global"
-          ? this.db
-              .prepare(`SELECT * FROM memories WHERE status='active' AND scope_kind='global' ORDER BY updated_at DESC`)
-              .all()
-          : this.db
-              .prepare(
-                `SELECT * FROM memories WHERE status='active' AND scope_kind='project' AND scope_key=? ORDER BY updated_at DESC`,
-              )
-              .all(scopeKey);
+          ? this._prep(
+              `SELECT id, title, usage_scenario, category FROM memories WHERE status='active' AND scope_kind='global' ORDER BY updated_at DESC`,
+            ).all()
+          : this._prep(
+              `SELECT id, title, usage_scenario, category FROM memories WHERE status='active' AND scope_kind='project' AND scope_key=? ORDER BY updated_at DESC`,
+            ).all(scopeKey);
       const lines = [
         `# Memory index — ${scopeKind === "global" ? "global" : `project ${scopeKey}`}`,
         "",
@@ -1188,9 +1478,15 @@ export class MemoryStore {
       for (const [g, items] of ordered) {
         lines.push(`## ${GROUP_DISPLAY[g] ?? g}`, "");
         for (const raw of items) {
-          const mem = this.rowToMemory(raw);
-          const usage = mem.usageScenario.length ? ` — ${mem.usageScenario.join("; ")}` : "";
-          lines.push(`- [${mem.title}](${this.mirrorFileName(raw)})${usage}`);
+          let usage = [];
+          try {
+            const parsed = JSON.parse(raw.usage_scenario || "[]");
+            if (Array.isArray(parsed)) usage = parsed;
+          } catch {
+            usage = [];
+          }
+          const usageText = usage.length ? ` — ${usage.join("; ")}` : "";
+          lines.push(`- [${raw.title}](${this.mirrorFileName(raw)})${usageText}`);
         }
         lines.push("");
       }

@@ -4,7 +4,7 @@
 
 - **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `UpdateMemory` 三个工具，并把「记忆概览 + 读写规则」作为 MCP `instructions` 注入系统提示。
 - **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：
-  - `context` hook：会话首轮（及压缩后、记忆变化后的新一轮）注入概览目录与写入规则；每轮根据最新用户消息检索相关记忆正文并去重注入（`<opencode_memory>` 块）。
+  - `context` hook：每次请求推入字节级稳定的系统块（概览目录 + 读写规则，仅在新回合且记忆变化时刷新）；每轮把相关记忆正文作为临时内容贴在当轮 user 消息末尾，保持 prompt cache 命中。
   - 事件订阅：每回合结束（防抖后）读取会话记录，用可选 LLM 做一次反思，自动沉淀长期记忆并生成短期任务摘要。
 - **存储**：SQLite（`node:sqlite`，WAL + FTS5）为唯一事实源，Markdown 文件镜像（每条记忆一个 `.md` + `MEMORY.md` 索引）方便人直接浏览。
 - **检索**：中文双字切分 + 英文词切分的 FTS5（bm25 排序）；可选 OpenAI 兼容 embeddings 做混合检索，失败自动降级为纯 FTS5。
@@ -105,24 +105,27 @@ test/              node:test 测试（store / MCP stdio 端到端 / plugin）
 
 ## 自动记忆与智能注入
 
-### 1. 会话中的 AI 如何知道该写记忆
+### 1. 会话中的 AI 如何知道该读/写记忆
 
-三处引导共同作用：
+三处引导共同作用，措辞都是**原则性引导**而不是场景清单（避免限制模型判断），只保留一条硬触发：
 
-1. MCP `instructions`（每次 `initialize` 时生成，OpenCode 注入系统提示）：概览目录 + 读写规则 + 写记忆规则（用户陈述长期偏好/纠正/决策/项目事实/工作流经验时，当轮用 `UpdateMemory` 保存；`source=user` 用于明确用户意图或确认的修改；禁止保存密钥、令牌、密码、私人标识和原始对话日志；创建后不要回读验证）。
-2. 插件 `context` hook 注入的 `<opencode_memory>` 块同样附带写记忆规则（首轮、概览刷新时）。
-3. 插件自动反思（可选）：回合结束后由 LLM 从对话里抽取候选长期记忆与短期任务摘要，直接写入存储。
+1. MCP `instructions`（每次 `initialize` 时生成，OpenCode 注入系统提示）：概览目录 + 原则性读写规则。
+   - **读**：记忆是模型自己的长期上下文，不是外部数据库；当回答或行动可能取决于用户过去说过的偏好、习惯、环境、约定、术语或决定，而上下文里还没有相关记忆时，先看概览再按需 `GetMemory` / `SearchMemory`；概览标题只是线索，搜不到不代表不存在；不确定某个词是否有用户特定含义时先查。
+   - **写**：用户明确说「记住 / 记下来 / 别忘了 / remember」时**当轮必须**用 `UpdateMemory` 写入（`source=user`）；其余情况靠原则引导——用户陈述长期有效的偏好、纠正、约束、决定及原因、可复用经验、稳定事实时，当轮主动写入，不等自动反思；拿不准是否值得长期保留时倾向先记；流水账、显而易见的事和密钥不记。关于「人」的事实（身份、别名/术语、设备/环境、习惯、长期目标）进 global，关于当前仓库的事实进 project。
+2. 插件 `context` hook 注入的稳定系统块同样附带上述读写引导（每次请求都在）。
+3. 插件自动反思（可选）：回合结束后由 LLM 从对话里补漏抽取候选长期记忆与短期任务摘要。
 
-### 2. 注入策略（`src/plugin.mjs` 的 `context` hook）
+### 2. 注入策略与提示词缓存（`src/plugin.mjs` 的 `context` hook）
 
-- 每个会话首次请求：注入 `<memory_overview>`（按 global/project + 分组列出标题、`[U]` 标记、keywords、usage_scenario）+ 写记忆规则。
-- 之后每个**新的用户回合**：
-  - 用最新用户消息做混合检索（跳过「好的/谢谢/继续」等寒暄和过短文本）；
-  - 只注入**尚未注入过或已更新**的记忆（按 `id → updatedAt` 去重，每轮最多 4 条，每条正文最多 3500 字符），要求 FTS 命中或向量相似度 ≥ 0.35；
-  - 若存储概览版本变化（本轮期间有记忆新增/更新/删除/短期摘要变化），顺带刷新概览。
-- 同一回合内的多步工具调用（用户消息不变）不会重复注入。
-- 会话压缩后（`compaction` hook）重置状态，下一次请求重新注入概览并允许重新召回。
-- 注入内容位于 `event.system`（每次模型请求的系统提示），不修改持久会话历史。
+OpenCode 每次模型调用都会重新组装 `event.system` 与 `event.messages`，并默认在 tools、system 首尾和对话尾部放缓存断点。为了既让模型始终看得到记忆、又不破坏 prompt cache：
+
+- **常驻系统块（稳定）**：每个会话维护一份 `<opencode_memory>` 系统块 = `<memory_overview>`（按 global/project + 分组列出标题、`[U]` 标记、keywords、usage_scenario、短期摘要 digest）+ 读写规则。**每次请求都推入完全相同的文本**（不是只推首轮）；只在**新用户回合开始时**若概览版本变化（有记忆增删改/短期摘要变化）才重建一次，工具循环中途绝不改动。这样 tools + system 前缀始终命中缓存。
+- **按轮召回（贴在用户消息上）**：每个新用户回合用最新用户消息做混合检索（跳过「好的/谢谢/继续」等寒暄和过短文本），要求 FTS 命中或向量相似度 ≥ 0.35，最多 4 条（每条正文最多 3500 字符）。召回块作为临时文本追加到**该回合最后一条 user 消息**的 content 末尾（只影响本次发往模型的消息，不写入持久历史）：
+  - 同一回合内多步工具调用复用同一份召回块，且它位于已缓存的对话前缀内，后续步骤能命中缓存；
+  - 不把动态召回塞进 system，避免每次请求都让整个 system + 对话缓存失效；
+  - 召回不做跨回合去重：临时注入不会留在下一回合的持久历史里，所以新回合重新按需召回。
+- 会话压缩后（`compaction` hook）重置状态，下一次请求重新生成系统块并重新召回。
+- 调试日志 `injected context` 记录 `overview`（系统块是否刷新）、`memories`（本轮召回 id）、`systemChars`、`recallChars`、`attached`（是否成功贴到 user 消息）。
 
 ### 3. 自动反思（事件订阅）
 
@@ -144,7 +147,12 @@ test/              node:test 测试（store / MCP stdio 端到端 / plugin）
   - `session_reflections`、`kv`
 - `files/global/MEMORY.md`、`files/global/<slug>-<id>.md`：全局记忆镜像与索引。
 - `files/projects/<项目名>-<sha1前8位>/MEMORY.md` 与 `<slug>-<id>.md`：各项目记忆镜像与索引。DB 是事实源，镜像为 best-effort（`OPENCODE_MEMORY_FILES=0` 可关闭）。
-- project scope key：`normalizeProjectKey(dir)`，对目录做 `realpath`（解析 8.3 短路径/符号链接/相对路径）后统一斜杠并在 Windows 下小写；`OPENCODE_MEMORY_PROJECT` 可覆盖 project scope 对应的目录（CLI 调试时有用）。
+- project scope key（按优先级）：
+  1. `OPENCODE_MEMORY_PROJECT_KEY` / `options.projectKey` 显式覆盖；
+  2. **OpenCode `project.id`**（插件从 `ctx.location.project.id` 取得，写成 `id:<project.id>`；同时把 `目录 → { projectId, gitRoot, remote }` 写入 `<home>/projects.json`，MCP server / CLI 按 cwd 或 `--project` 查映射得到同一 key；若映射在 store 打开后才出现，会在下一次工具调用前自动刷新）；
+  3. **git 仓库根 + origin remote**（无映射时兜底：`git:<sha1(规范化 remote 或 gitRoot) 前16位>`，scp 与 https 写法的同一远端会归一化，同一仓库的不同克隆/子目录共享项目记忆）；
+  4. 目录 `realpath`（解析 8.3 短路径/符号链接/相对路径，Windows 下小写）。
+- SQLite 性能要点：FTS 触发器只在 `search_text` 变化时重建（touch 访问计数不再触发 FTS 写入）；检索只取 FTS top-60 + 向量 top-30 再按 id 取正文，不整表载入；概览只取轻量列并 `LIMIT`；访问计数用单条 `IN` UPDATE；删除在事务内完成；镜像写入不再每次扫目录/重写索引（仅改名或 usage 变化时更新 `MEMORY.md`）；常用语句预编译缓存。
 
 ## 环境变量
 
@@ -153,6 +161,7 @@ test/              node:test 测试（store / MCP stdio 端到端 / plugin）
 | `OPENCODE_MEMORY_HOME` | `~/.local/share/opencode/memory` | 存储根目录 |
 | `OPENCODE_MEMORY_DATABASE_PATH` | `<home>/memory.db` | DB 路径覆盖 |
 | `OPENCODE_MEMORY_PROJECT` | `process.cwd()`（插件用 `ctx.location.directory`） | project scope 对应目录 |
+| `OPENCODE_MEMORY_PROJECT_KEY` | 空 | 直接指定 project scope key（调试/测试用） |
 | `OPENCODE_MEMORY_MODE` | `coding` | `coding` / `general` / `assistant` |
 | `OPENCODE_MEMORY_FILES` | `1` | `0/false/off` 关闭 Markdown 镜像 |
 | `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `50` | 概览最多列出的长期记忆条数 |
@@ -185,13 +194,13 @@ node src/cli.mjs reindex
 npm test
 ```
 
-- `test/store.test.mjs`：分词/时间解析、scope 路由、标题唯一、`source=user`/类目不可变/scope 迁移保护、字段校验、精确标题读取、中英文 FTS 检索、短期摘要时间过滤、概览与 Markdown 镜像/索引、project key 归一化。
+- `test/store.test.mjs`：分词/时间解析、scope 路由、标题唯一、`source=user`/类目不可变/scope 迁移保护、字段校验、精确标题读取、中英文 FTS 检索、短期摘要时间过滤、概览与 Markdown 镜像/索引、project key 归一化、`project.id` 映射跨进程共享与延迟刷新、git root + remote 兜底。
 - `test/mcp.test.mjs`：真实子进程 stdio JSON-RPC 端到端（`initialize`/`ping`/`tools/list`/`tools/call`、同名冲突、user 保护、类目不可变、删除、未知方法 `-32601`）。
-- `test/plugin.test.mjs`：用 OpenCode hook 真实消息形状（`role` + `content` parts）验证首轮注入、去重、新会话/概览刷新、自动反思写入长期记忆与短期摘要、非法类目/缺 keywords 兜底、跨目录事件忽略。
+- `test/plugin.test.mjs`：用 OpenCode hook 真实消息形状（`role` + `content` parts）验证系统块跨请求字节级稳定、召回贴在 user 消息、新用户回合重新召回、新会话/概览刷新、自动反思写入长期记忆与短期摘要、非法类目/缺 keywords 兜底、跨目录事件忽略。
 
 ## 故障排查
 
 - `opencode.log` 里 `failed to load plugin ... Plugin must export a default definition`：`plugins[].package` 指到了仓库根目录而不是 `plugin` 目录。
 - 概览不刷新或没有召回：确认 MCP `mcp connected server=memory tools=3`；设置 `OPENCODE_MEMORY_DEBUG=1` 后看 `<home>/debug.log` 的 `injected context` 行（`overview`/`memories` 列表）。
 - 自动反思无输出：默认模型不可用或输出不是 JSON 时会静默跳过；配置 `OPENCODE_MEMORY_LLM_URL`/`_MODEL`（以及需要时的 `_API_KEY`）或 `OPENCODE_MEMORY_REFLECT_MODEL` 后重试。
-- 项目记忆在不同路径写法下对不上：v0.1 已用 `realpath` 归一化；极少数无法解析的映射盘路径会退回字面路径。
+- 项目记忆在不同路径写法/移动后对不上：优先确认 `<home>/projects.json` 里有该目录映射（OpenCode 插件加载后自动写入）；在 git 仓库内会自动按仓库根 + origin remote 共享；极少数无法解析的映射盘路径会退回字面路径。
