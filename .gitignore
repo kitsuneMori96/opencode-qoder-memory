@@ -1,7 +1,26 @@
+# Dependencies
 node_modules/
-*.log
+
+# Runtime memory data (SQLite DB, WAL/SHM, Markdown mirror, debug logs)
+memory/
+files/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# Local secrets / env
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editor / scratch
 .DS_Store
+Thumbs.db
 tmp/
