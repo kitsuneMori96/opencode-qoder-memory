@@ -1,0 +1,1214 @@
+// SQLite-backed memory store for opencode-qoder-memory.
+// Uses Node's built-in node:sqlite (also available in Bun), FTS5, optional
+// embeddings, and a best-effort Markdown mirror.
+
+import { DatabaseSync } from "node:sqlite";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  categoryGroup,
+  GROUP_DISPLAY,
+  GROUP_ORDER,
+  isGlobalDefaultCategory,
+  isKnownCategory,
+  normalizeMode,
+} from "./categories.mjs";
+import {
+  cosineSimilarity,
+  embedText,
+  fromBlob,
+  getEmbeddingConfig,
+  toBlob,
+} from "./embeddings.mjs";
+import {
+  buildMatchQuery,
+  buildSearchText,
+  formatTimestamp,
+  oneLine,
+  parseRelativeTime,
+  parseUsageScenario,
+  splitKeywords,
+} from "./text.mjs";
+
+export class MemoryError extends Error {
+  constructor(message, code = "MEMORY_ERROR") {
+    super(message);
+    this.name = "MemoryError";
+    this.code = code;
+  }
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY,
+  scope_kind TEXT NOT NULL CHECK(scope_kind IN ('global','project')),
+  scope_key TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  keywords TEXT NOT NULL DEFAULT '',
+  usage_scenario TEXT NOT NULL DEFAULT '[]',
+  category TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'auto' CHECK(source IN ('user','auto')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
+  search_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_accessed_at TEXT,
+  access_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_active_title
+  ON memories(scope_kind, scope_key, lower(title)) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_memories_scope
+  ON memories(scope_kind, scope_key, status);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  search_text,
+  content='memories',
+  content_rowid='rowid',
+  tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+  INSERT INTO memories_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
+END;
+
+CREATE TABLE IF NOT EXISTS short_term_memories (
+  id TEXT PRIMARY KEY,
+  scope_kind TEXT NOT NULL DEFAULT 'project' CHECK(scope_kind IN ('global','project')),
+  scope_key TEXT NOT NULL DEFAULT '',
+  session_id TEXT,
+  title TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  content TEXT NOT NULL,
+  keywords TEXT NOT NULL DEFAULT '',
+  search_text TEXT NOT NULL DEFAULT '',
+  event_time TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_short_term_scope ON short_term_memories(scope_kind, scope_key, event_time);
+CREATE VIRTUAL TABLE IF NOT EXISTS short_term_fts USING fts5(
+  search_text,
+  content='short_term_memories',
+  content_rowid='rowid',
+  tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS short_term_ai AFTER INSERT ON short_term_memories BEGIN
+  INSERT INTO short_term_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS short_term_ad AFTER DELETE ON short_term_memories BEGIN
+  INSERT INTO short_term_fts(short_term_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS short_term_au AFTER UPDATE ON short_term_memories BEGIN
+  INSERT INTO short_term_fts(short_term_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+  INSERT INTO short_term_fts(rowid, search_text) VALUES (new.rowid, new.search_text);
+END;
+
+CREATE TABLE IF NOT EXISTS memory_vectors (
+  memory_id TEXT PRIMARY KEY,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_reflections (
+  session_id TEXT PRIMARY KEY,
+  last_message_id TEXT,
+  last_reflected_at TEXT,
+  turns INTEGER NOT NULL DEFAULT 0,
+  summary_title TEXT
+);
+`;
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function newId(prefix) {
+  return `${prefix}_${randomBytes(6).toString("hex")}`;
+}
+
+export function normalizeProjectKey(dir) {
+  let resolved = path.resolve(String(dir || process.cwd()));
+  // Canonicalize so the same workspace reached through an 8.3 short path, a
+  // different drive-letter case, a junction/symlink or a relative path maps to
+  // one project scope.
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+    try {
+      resolved = realpathSync(resolved);
+    } catch {
+      // Directory may not exist (yet); fall back to the resolved literal path.
+    }
+  }
+  resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (process.platform === "win32") resolved = resolved.toLowerCase();
+  return resolved || "/";
+}
+
+function logWarn(...args) {
+  if (process.env.OPENCODE_MEMORY_DEBUG) console.error("[opencode-memory]", ...args);
+}
+
+function safeFilePart(value, maxLen = 40) {
+  const s = String(value ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  return Array.from(s).slice(0, maxLen).join("").replace(/-+$/g, "") || "memory";
+}
+
+function atomicWrite(file, content) {
+  const tmp = `${file}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
+  writeFileSync(tmp, content, "utf8");
+  try {
+    renameSync(tmp, file);
+  } catch (err) {
+    try {
+      unlinkSync(file);
+    } catch {
+      // ignore
+    }
+    renameSync(tmp, file);
+  }
+}
+
+function yamlString(value) {
+  return JSON.stringify(String(value ?? ""));
+}
+
+export class MemoryStore {
+  constructor(options = {}) {
+    const env = options.env ?? process.env;
+    this.env = env;
+    this.home = path.resolve(
+      options.home ||
+        env.OPENCODE_MEMORY_HOME ||
+        path.join(os.homedir(), ".local", "share", "opencode", "memory"),
+    );
+    this.dbPath = options.dbPath || env.OPENCODE_MEMORY_DATABASE_PATH || path.join(this.home, "memory.db");
+    this.mode = normalizeMode(options.mode || env.OPENCODE_MEMORY_MODE);
+    this.projectDir = path.resolve(
+      options.projectDir || env.OPENCODE_MEMORY_PROJECT || process.cwd(),
+    );
+    this.projectKey = normalizeProjectKey(this.projectDir);
+    this.filesEnabled = !["0", "false", "off", "no"].includes(
+      String(env.OPENCODE_MEMORY_FILES ?? "1").toLowerCase(),
+    );
+    this.mirrorRoot = path.join(this.home, "files");
+    this.embeddingConfig = options.embeddingConfig ?? getEmbeddingConfig(env);
+    this.overviewLimit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 50);
+
+    mkdirSync(this.home, { recursive: true });
+    mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    this.db = new DatabaseSync(this.dbPath);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA busy_timeout = 5000");
+    this.db.exec("PRAGMA foreign_keys = ON");
+    this.db.exec("PRAGMA synchronous = NORMAL");
+    this.db.exec(SCHEMA);
+  }
+
+  close() {
+    try {
+      this.db.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scope helpers
+  // ---------------------------------------------------------------------------
+
+  readableScopes() {
+    return [
+      { kind: "global", key: "" },
+      { kind: "project", key: this.projectKey },
+    ];
+  }
+
+  isScopeReadable(scopeKind, scopeKey) {
+    if (scopeKind === "global") return true;
+    return scopeKind === "project" && scopeKey === this.projectKey;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Validation / normalization
+  // ---------------------------------------------------------------------------
+
+  normalizeTitle(value) {
+    const title = oneLine(value);
+    if (!title) throw new MemoryError("title is required");
+    if (/[\u0000-\u001f\u007f]/.test(String(value ?? "").replace(/\r?\n/g, " "))) {
+      throw new MemoryError("title must not contain control characters");
+    }
+    if (Array.from(title).length > 100) throw new MemoryError("title must be at most 100 characters");
+    return title;
+  }
+
+  normalizeContent(value) {
+    const content = String(value ?? "").replace(/\r\n?/g, "\n").trim();
+    if (!content) throw new MemoryError("content is required");
+    if (content.length > 20000) throw new MemoryError("content must be at most 20000 characters");
+    return content;
+  }
+
+  normalizeKeywords(value) {
+    const keywords = splitKeywords(value);
+    if (keywords.length === 0) throw new MemoryError("keywords is required (comma-separated terms)");
+    if (keywords.length > 5) {
+      throw new MemoryError("keywords: at most 5 comma-separated terms are allowed");
+    }
+    for (const k of keywords) {
+      if (Array.from(k).length > 60) throw new MemoryError(`keyword too long: "${k.slice(0, 20)}…"`);
+    }
+    return keywords;
+  }
+
+  normalizeUsageScenario(value) {
+    const usage = parseUsageScenario(value);
+    if (usage === undefined) return [];
+    if (usage.length > 3) {
+      throw new MemoryError("usage_scenario: at most 3 items are allowed");
+    }
+    for (const item of usage) {
+      if (Array.from(item).length > 200) {
+        throw new MemoryError("usage_scenario: each item must be at most 200 characters");
+      }
+    }
+    return usage;
+  }
+
+  validateCategory(category) {
+    const c = String(category ?? "").trim();
+    if (!c) throw new MemoryError("category is required for create");
+    if (!isKnownCategory(c, this.mode)) {
+      throw new MemoryError(
+        `unknown category "${c}" for mode "${this.mode}"; use one of the listed categories, or "others" if none fits`,
+      );
+    }
+    return c;
+  }
+
+  rowToMemory(row) {
+    if (!row) return null;
+    let usage = [];
+    try {
+      const parsed = JSON.parse(row.usage_scenario || "[]");
+      if (Array.isArray(parsed)) usage = parsed;
+    } catch {
+      usage = [];
+    }
+    return {
+      id: row.id,
+      scopeKind: row.scope_kind,
+      scopeKey: row.scope_key,
+      title: row.title,
+      content: row.content,
+      keywords: splitKeywords(row.keywords),
+      keywordsText: row.keywords,
+      usageScenario: usage,
+      category: row.category,
+      source: row.source,
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      lastAccessedAt: row.last_accessed_at ?? null,
+      accessCount: Number(row.access_count ?? 0),
+      searchText: row.search_text,
+    };
+  }
+
+  rowToShortTerm(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      scopeKind: row.scope_kind,
+      scopeKey: row.scope_key,
+      sessionId: row.session_id,
+      title: row.title,
+      digest: row.digest,
+      content: row.content,
+      keywords: splitKeywords(row.keywords),
+      eventTime: row.event_time,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Long-term memory CRUD
+  // ---------------------------------------------------------------------------
+
+  createMemory(input = {}) {
+    const source = input.source == null ? "auto" : String(input.source);
+    if (source !== "user" && source !== "auto") {
+      throw new MemoryError('source must be "user" or "auto"');
+    }
+    let scopeKind = input.scopeKind;
+    if (scopeKind != null) {
+      if (scopeKind !== "global" && scopeKind !== "project") {
+        throw new MemoryError("scopeKind must be global or project");
+      }
+      if (source !== "user") {
+        throw new MemoryError(
+          "scopeKind can only be set explicitly together with source=\"user\" (explicit user intent); omit it to route by category",
+        );
+      }
+    }
+    const category = this.validateCategory(input.category);
+    if (scopeKind == null) {
+      scopeKind = isGlobalDefaultCategory(category) ? "global" : "project";
+    }
+    const scopeKey = scopeKind === "global" ? "" : this.projectKey;
+    const title = this.normalizeTitle(input.title);
+    const content = this.normalizeContent(input.content);
+    const keywords = this.normalizeKeywords(input.keywords);
+    const usage = this.normalizeUsageScenario(input.usage_scenario);
+    const keywordsText = keywords.join(", ");
+
+    const existing = this.db
+      .prepare(
+        `SELECT id FROM memories WHERE status = 'active' AND lower(title) = lower(?) AND scope_kind = ? AND scope_key = ?`,
+      )
+      .get(title, scopeKind, scopeKey);
+    if (existing) {
+      throw new MemoryError(
+        `a memory titled "${title}" already exists in the ${scopeKind} scope (id=${existing.id}); use action=update with that id instead of creating a duplicate`,
+      );
+    }
+
+    const id = newId("mem");
+    const now = nowIso();
+    const searchText = buildSearchText([title, keywordsText, usage.join(" "), content]);
+    this.db
+      .prepare(
+        `INSERT INTO memories (id, scope_kind, scope_key, title, content, keywords, usage_scenario, category, source, status, search_text, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+      )
+      .run(
+        id,
+        scopeKind,
+        scopeKey,
+        title,
+        content,
+        keywordsText,
+        JSON.stringify(usage),
+        category,
+        source,
+        searchText,
+        now,
+        now,
+      );
+
+    const row = this.getMemoryRow(id);
+    this.mirrorUpsert(row);
+    return {
+      success: true,
+      id,
+      scopeKind,
+      category,
+      source,
+      title,
+      message: `created long-term memory id=${id} in ${scopeKind} scope (category=${category}, source=${source})`,
+      memory: this.rowToMemory(row),
+    };
+  }
+
+  updateMemory(input = {}) {
+    if (!input.id) throw new MemoryError("id is required for update");
+    const row = this.db
+      .prepare(`SELECT * FROM memories WHERE id = ? AND status = 'active'`)
+      .get(String(input.id));
+    if (!row) {
+      throw new MemoryError(
+        `no active long-term memory with id=${input.id}; update accepts long-term IDs only (short-term records allow delete only)`,
+      );
+    }
+    if (!this.isScopeReadable(row.scope_kind, row.scope_key)) {
+      throw new MemoryError(
+        `memory id=${row.id} belongs to another workspace scope and cannot be modified from here`,
+      );
+    }
+    const reqSource = input.source == null ? "auto" : String(input.source);
+    if (reqSource !== "user" && reqSource !== "auto") {
+      throw new MemoryError('source must be "user" or "auto"');
+    }
+    if (row.source === "user" && reqSource !== "user") {
+      throw new MemoryError(
+        `memory id=${row.id} is user-maintained (source=user) and cannot be modified with source=auto; pass source="user" with the user's requested change`,
+      );
+    }
+    if (input.scopeKind != null) {
+      if (input.scopeKind !== "global" && input.scopeKind !== "project") {
+        throw new MemoryError("scopeKind must be global or project");
+      }
+      if (input.scopeKind !== row.scope_kind) {
+        throw new MemoryError(
+          "update cannot move a memory between scopes in place; to change scopeKind, read the full record, create a new memory with source=user in the target scope, and only then delete the original",
+        );
+      }
+    }
+    if (input.category != null && String(input.category).trim() !== row.category) {
+      throw new MemoryError(
+        `category is immutable (current category=${row.category}); omit category on update`,
+      );
+    }
+
+    const fields = [];
+    const values = [];
+    let title = row.title;
+    let content = row.content;
+    let keywordsText = row.keywords;
+    let usageJson = row.usage_scenario;
+
+    if (input.title != null) {
+      title = this.normalizeTitle(input.title);
+      fields.push("title = ?");
+      values.push(title);
+    }
+    if (input.content != null) {
+      content = this.normalizeContent(input.content);
+      fields.push("content = ?");
+      values.push(content);
+    }
+    if (input.keywords != null) {
+      const keywords = this.normalizeKeywords(input.keywords);
+      keywordsText = keywords.join(", ");
+      fields.push("keywords = ?");
+      values.push(keywordsText);
+    }
+    if (input.usage_scenario !== undefined) {
+      const usage = this.normalizeUsageScenario(input.usage_scenario);
+      usageJson = JSON.stringify(usage);
+      fields.push("usage_scenario = ?");
+      values.push(usageJson);
+    }
+    if (fields.length === 0) {
+      return {
+        success: true,
+        id: row.id,
+        scopeKind: row.scope_kind,
+        category: row.category,
+        message: `no fields to update for id=${row.id}; nothing changed`,
+        memory: this.rowToMemory(row),
+      };
+    }
+
+    if (title.toLowerCase() !== row.title.toLowerCase()) {
+      const dup = this.db
+        .prepare(
+          `SELECT id FROM memories WHERE status = 'active' AND lower(title) = lower(?) AND scope_kind = ? AND scope_key = ? AND id != ?`,
+        )
+        .get(title, row.scope_kind, row.scope_key, row.id);
+      if (dup) {
+        throw new MemoryError(
+          `another active memory titled "${title}" already exists in the ${row.scope_kind} scope (id=${dup.id}); choose another title or update that record`,
+        );
+      }
+    }
+
+    let usage = [];
+    try {
+      usage = JSON.parse(usageJson);
+    } catch {
+      usage = [];
+    }
+    const searchText = buildSearchText([title, keywordsText, usage.join(" "), content]);
+    fields.push("search_text = ?");
+    values.push(searchText);
+    const nextSource = reqSource === "user" ? "user" : row.source;
+    fields.push("source = ?");
+    values.push(nextSource);
+    const now = nowIso();
+    fields.push("updated_at = ?");
+    values.push(now);
+    values.push(row.id);
+
+    this.db.prepare(`UPDATE memories SET ${fields.join(", ")} WHERE id = ?`).run(...values);
+    const updated = this.getMemoryRow(row.id);
+    this.mirrorUpsert(updated);
+    return {
+      success: true,
+      id: row.id,
+      scopeKind: row.scope_kind,
+      category: row.category,
+      source: nextSource,
+      message: `updated long-term memory id=${row.id} (${fields
+        .filter((f) => !f.startsWith("search_text") && !f.startsWith("updated_at"))
+        .map((f) => f.split(" ")[0])
+        .join(", ")})`,
+      memory: this.rowToMemory(updated),
+    };
+  }
+
+  deleteMemory(input = {}) {
+    if (!input.id) throw new MemoryError("id is required for delete");
+    const id = String(input.id);
+    const source = input.source == null ? "auto" : String(input.source);
+
+    const stm = this.db.prepare(`SELECT * FROM short_term_memories WHERE id = ?`).get(id);
+    if (stm) return this.deleteShortTerm(id, source);
+
+    const row = this.db.prepare(`SELECT * FROM memories WHERE id = ? AND status = 'active'`).get(id);
+    if (!row) throw new MemoryError(`no active memory with id=${id}`);
+    if (!this.isScopeReadable(row.scope_kind, row.scope_key)) {
+      throw new MemoryError(
+        `memory id=${row.id} belongs to another workspace scope and cannot be deleted from here`,
+      );
+    }
+    if (row.source === "user" && source !== "user") {
+      throw new MemoryError(
+        `memory id=${row.id} is user-maintained (source=user) and cannot be deleted with source=auto; pass source="user" with the user's requested deletion`,
+      );
+    }
+    this.db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
+    this.db.prepare(`DELETE FROM memory_vectors WHERE memory_id = ?`).run(id);
+    this.mirrorRemove(row);
+    return {
+      success: true,
+      id,
+      message: `deleted long-term memory id=${id}`,
+    };
+  }
+
+  getMemoryRow(id) {
+    return this.db.prepare(`SELECT * FROM memories WHERE id = ?`).get(id);
+  }
+
+  touchMemories(ids) {
+    if (!ids || ids.length === 0) return;
+    const now = nowIso();
+    const stmt = this.db.prepare(
+      `UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?`,
+    );
+    try {
+      for (const id of ids) stmt.run(now, id);
+    } catch (err) {
+      logWarn("touch failed", err?.message);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Reading
+  // ---------------------------------------------------------------------------
+
+  getMemoriesByTitles(titles = []) {
+    if (!Array.isArray(titles)) throw new MemoryError("titles must be an array of strings");
+    const clean = titles.map((t) => oneLine(t)).filter(Boolean);
+    if (clean.length === 0) throw new MemoryError("titles is required (1-5 exact titles)");
+    if (clean.length > 5) throw new MemoryError("titles: at most 5 titles per call");
+    const longTerm = [];
+    const shortTerm = [];
+    const missing = [];
+    const seen = new Set();
+    const keywordPool = new Set();
+
+    const stmtLong = this.db.prepare(
+      `SELECT * FROM memories
+       WHERE status = 'active' AND lower(title) = lower(?)
+         AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+       ORDER BY CASE scope_kind WHEN 'global' THEN 0 ELSE 1 END, updated_at DESC`,
+    );
+    const stmtShort = this.db.prepare(
+      `SELECT * FROM short_term_memories
+       WHERE lower(title) = lower(?)
+         AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+       ORDER BY event_time DESC LIMIT 5`,
+    );
+    for (const title of clean) {
+      const rows = stmtLong.all(title, this.projectKey).map((r) => this.rowToMemory(r));
+      const sts = stmtShort.all(title, this.projectKey).map((r) => this.rowToShortTerm(r));
+      if (rows.length === 0 && sts.length === 0) missing.push(title);
+      for (const r of rows) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          longTerm.push(r);
+          for (const k of r.keywords) keywordPool.add(k.toLowerCase());
+        }
+      }
+      for (const s of sts) shortTerm.push(s);
+    }
+    this.touchMemories(longTerm.map((m) => m.id));
+
+    const related = [];
+    if (keywordPool.size > 0) {
+      const readable = this.db
+        .prepare(
+          `SELECT * FROM memories WHERE status = 'active'
+             AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+           ORDER BY updated_at DESC LIMIT 300`,
+        )
+        .all(this.projectKey);
+      for (const raw of readable) {
+        const m = this.rowToMemory(raw);
+        if (seen.has(m.id)) continue;
+        const hay = `${m.title} ${m.keywords.join(" ")}`.toLowerCase();
+        let hit = false;
+        for (const k of keywordPool) {
+          if (hay.includes(k)) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          related.push({ id: m.id, title: m.title, scopeKind: m.scopeKind, category: m.category });
+          if (related.length >= 5) break;
+        }
+      }
+    }
+    return { longTerm, shortTerm, missing, related };
+  }
+
+  async _vectorCandidates(query, activeRows) {
+    if (!this.embeddingConfig || activeRows.length === 0) return new Map();
+    const qvec = await embedText(query, this.embeddingConfig, {
+      timeoutMs: Math.min(this.embeddingConfig.timeoutMs, 4000),
+    });
+    if (!qvec) return new Map();
+    const activeIds = new Set(activeRows.map((r) => r.id));
+    const vectors = this.db.prepare(`SELECT memory_id, dim, vector FROM memory_vectors`).all();
+    const sims = [];
+    for (const v of vectors) {
+      if (!activeIds.has(v.memory_id)) continue;
+      const vec = fromBlob(v.vector);
+      if (!vec || vec.length !== qvec.length) continue;
+      const sim = cosineSimilarity(qvec, vec);
+      if (sim >= 0.25) sims.push({ id: v.memory_id, sim });
+    }
+    sims.sort((a, b) => b.sim - a.sim);
+    const out = new Map();
+    sims.slice(0, 30).forEach((s, i) => out.set(s.id, { rank: i + 1, sim: s.sim }));
+    return out;
+  }
+
+  async searchMemory(options = {}) {
+    const query = oneLine(options.query);
+    if (!query) throw new MemoryError("query is required (one complete sentence with topic and context)");
+    if (query.length > 2000) throw new MemoryError("query is too long (max 2000 characters)");
+    const limit = Math.max(1, Math.min(Number(options.limit) || 5, 10));
+    const now = Date.now();
+    const sinceMs = options.since != null && options.since !== "" ? parseRelativeTime(options.since, now) : null;
+    const untilMs = options.until != null && options.until !== "" ? parseRelativeTime(options.until, now) : null;
+    if (Number.isNaN(sinceMs)) throw new MemoryError(`invalid since value "${options.since}" (use e.g. 30m, 2h, 7d, 1w)`);
+    if (Number.isNaN(untilMs)) throw new MemoryError(`invalid until value "${options.until}" (use e.g. 30m, 2h, now)`);
+    const extraKeywords = splitKeywords(options.keywords).map((k) => k.toLowerCase());
+    const match = buildMatchQuery(query);
+
+    const readableWhere = `(m.scope_kind = 'global' OR (m.scope_kind = 'project' AND m.scope_key = ?))`;
+    const activeRows = this.db
+      .prepare(`SELECT * FROM memories m WHERE m.status = 'active' AND ${readableWhere} LIMIT 5000`)
+      .all(this.projectKey)
+      .map((r) => this.rowToMemory(r));
+    const byId = new Map(activeRows.map((r) => [r.id, r]));
+
+    let ftsRows = [];
+    if (match) {
+      try {
+        ftsRows = this.db
+          .prepare(
+            `SELECT m.id AS id, bm25(memories_fts) AS bm
+             FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
+             WHERE memories_fts MATCH ? AND m.status = 'active' AND ${readableWhere}
+             ORDER BY bm LIMIT 60`,
+          )
+          .all(match, this.projectKey);
+      } catch (err) {
+        logWarn("fts query failed", err?.message);
+      }
+    }
+
+    const vecMap = await this._vectorCandidates(query, activeRows);
+
+    const scored = new Map();
+    ftsRows.forEach((r, i) => {
+      const mem = byId.get(r.id);
+      if (!mem) return;
+      scored.set(r.id, {
+        memory: mem,
+        score: 1 / (60 + i + 1),
+        ftsRank: i + 1,
+        vecSim: null,
+        matchedBy: ["fts"],
+      });
+    });
+    for (const [id, v] of vecMap) {
+      const mem = byId.get(id);
+      if (!mem) continue;
+      const existing = scored.get(id);
+      if (existing) {
+        existing.score += 1 / (60 + v.rank);
+        existing.vecSim = v.sim;
+        existing.matchedBy.push("vector");
+      } else {
+        scored.set(id, {
+          memory: mem,
+          score: 1 / (60 + v.rank),
+          ftsRank: null,
+          vecSim: v.sim,
+          matchedBy: ["vector"],
+        });
+      }
+    }
+    if (extraKeywords.length > 0) {
+      for (const item of scored.values()) {
+        const m = item.memory;
+        const hay = `${m.title}\n${m.keywords.join(" ")}\n${m.usageScenario.join(" ")}\n${m.content}`.toLowerCase();
+        let bonusHits = 0;
+        for (const k of extraKeywords) if (hay.includes(k)) bonusHits += 1;
+        if (bonusHits > 0) {
+          item.score += 0.02 * bonusHits;
+          item.matchedBy.push("keyword");
+        }
+      }
+    }
+    const ranked = [...scored.values()].sort((a, b) => b.score - a.score);
+    const longTerm = ranked.slice(0, limit);
+    const recommended = ranked
+      .slice(limit, limit + 5)
+      .map((x) => ({
+        id: x.memory.id,
+        title: x.memory.title,
+        scopeKind: x.memory.scopeKind,
+        category: x.memory.category,
+      }));
+    this.touchMemories(longTerm.map((x) => x.memory.id));
+
+    // Short-term history: topic matched, filtered by event time.
+    let shortTerm = [];
+    if (match) {
+      try {
+        const sts = this.db
+          .prepare(
+            `SELECT s.* FROM short_term_fts JOIN short_term_memories s ON s.rowid = short_term_fts.rowid
+             WHERE short_term_fts MATCH ? AND (s.scope_kind = 'global' OR (s.scope_kind = 'project' AND s.scope_key = ?))
+             ORDER BY bm25(short_term_fts) LIMIT 20`,
+          )
+          .all(match, this.projectKey);
+        shortTerm = sts
+          .map((r) => this.rowToShortTerm(r))
+          .filter((s) => {
+            const t = Date.parse(s.eventTime);
+            if (sinceMs != null && !(t >= sinceMs)) return false;
+            if (untilMs != null && !(t <= untilMs)) return false;
+            return true;
+          })
+          .slice(0, 5);
+      } catch (err) {
+        logWarn("short-term fts failed", err?.message);
+      }
+    }
+
+    return {
+      query,
+      longTerm: longTerm.map((x) => ({ ...x, score: x.score, matchedBy: x.matchedBy })),
+      recommended,
+      shortTerm,
+      maxScore: ranked[0]?.score ?? 0,
+      vectorUsed: vecMap.size > 0,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Short-term memories & reflection state
+  // ---------------------------------------------------------------------------
+
+  createShortTerm(input = {}) {
+    const title = this.normalizeTitle(input.title);
+    const digest = oneLine(input.digest);
+    if (!digest) throw new MemoryError("short-term digest is required");
+    const content = String(input.content ?? "").replace(/\r\n?/g, "\n").trim();
+    if (!content) throw new MemoryError("short-term content is required");
+    const keywords = splitKeywords(input.keywords).slice(0, 8).join(", ");
+    const scopeKind = input.scopeKind === "global" ? "global" : "project";
+    const scopeKey = scopeKind === "global" ? "" : input.scopeKey || this.projectKey;
+    const eventTime = input.eventTime || nowIso();
+    const id = newId("stm");
+    const now = nowIso();
+    const searchText = buildSearchText([title, keywords, digest, content]);
+    this.db
+      .prepare(
+        `INSERT INTO short_term_memories (id, scope_kind, scope_key, session_id, title, digest, content, keywords, search_text, event_time, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        scopeKind,
+        scopeKey,
+        input.sessionId ?? null,
+        title,
+        digest,
+        content,
+        keywords,
+        searchText,
+        eventTime,
+        now,
+        now,
+      );
+    return { success: true, id, title, digest, eventTime };
+  }
+
+  deleteShortTerm(id, source) {
+    if (source !== "user") {
+      throw new MemoryError("short-term memories allow deletion only with source=\"user\"");
+    }
+    const stm = this.db.prepare(`SELECT * FROM short_term_memories WHERE id = ?`).get(id);
+    if (!stm) throw new MemoryError(`no short-term memory with id=${id}`);
+    this.db.prepare(`DELETE FROM short_term_memories WHERE id = ?`).run(id);
+    return { success: true, id, message: `deleted short-term memory id=${id}` };
+  }
+
+  recentShortTerms(limit = 3) {
+    return this.db
+      .prepare(
+        `SELECT * FROM short_term_memories
+         WHERE (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+         ORDER BY event_time DESC LIMIT ?`,
+      )
+      .all(this.projectKey, limit)
+      .map((r) => this.rowToShortTerm(r));
+  }
+
+  getReflectionState(sessionId) {
+    return this.db.prepare(`SELECT * FROM session_reflections WHERE session_id = ?`).get(sessionId) ?? null;
+  }
+
+  recordReflection(sessionId, { lastMessageId = null, summaryTitle = null } = {}) {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO session_reflections (session_id, last_message_id, last_reflected_at, turns, summary_title)
+         VALUES (?, ?, ?, 1, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           last_message_id = excluded.last_message_id,
+           last_reflected_at = excluded.last_reflected_at,
+           turns = session_reflections.turns + 1,
+           summary_title = COALESCE(excluded.summary_title, session_reflections.summary_title)`,
+      )
+      .run(sessionId, lastMessageId, now, summaryTitle);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Overview
+  // ---------------------------------------------------------------------------
+
+  getOverview(options = {}) {
+    const maxTitles = Math.max(0, Number(options.maxTitles ?? this.overviewLimit) || 50);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memories
+         WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))
+         ORDER BY CASE scope_kind WHEN 'global' THEN 0 ELSE 1 END, updated_at DESC`,
+      )
+      .all(this.projectKey)
+      .map((r) => this.rowToMemory(r));
+    const total = rows.length;
+    const included = maxTitles === 0 ? rows : rows.slice(0, maxTitles);
+    const build = (scopeKind) => {
+      const groups = new Map();
+      for (const m of included.filter((x) => x.scopeKind === scopeKind)) {
+        const g = categoryGroup(m.category);
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(m);
+      }
+      return [...groups.entries()].sort(
+        (a, b) => (GROUP_ORDER.indexOf(a[0]) + 1 || 99) - (GROUP_ORDER.indexOf(b[0]) + 1 || 99),
+      );
+    };
+    const scopeCounts = {
+      global: rows.filter((r) => r.scopeKind === "global").length,
+      project: rows.filter((r) => r.scopeKind === "project").length,
+    };
+    return {
+      projectDir: this.projectDir,
+      projectKey: this.projectKey,
+      mode: this.mode,
+      total,
+      included: included.length,
+      truncated: total > included.length,
+      groups: { global: build("global"), project: build("project") },
+      scopeCounts,
+      shortTerm: options.includeShortTerm === false ? [] : this.recentShortTerms(3),
+    };
+  }
+
+  getOverviewVersion() {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM memories
+         WHERE status = 'active' AND (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
+      )
+      .get(this.projectKey);
+    const stm = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), '') AS u FROM short_term_memories
+         WHERE (scope_kind = 'global' OR (scope_kind = 'project' AND scope_key = ?))`,
+      )
+      .get(this.projectKey);
+    return `${row.c}:${row.u}|${stm.c}:${stm.u}`;
+  }
+
+  stats() {
+    const count = (sql, ...args) => Number(this.db.prepare(sql).get(...args)?.c ?? 0);
+    return {
+      home: this.home,
+      dbPath: this.dbPath,
+      projectDir: this.projectDir,
+      projectKey: this.projectKey,
+      mode: this.mode,
+      global: count(`SELECT COUNT(*) AS c FROM memories WHERE status='active' AND scope_kind='global'`),
+      project: count(
+        `SELECT COUNT(*) AS c FROM memories WHERE status='active' AND scope_kind='project' AND scope_key=?`,
+        this.projectKey,
+      ),
+      shortTerm: count(
+        `SELECT COUNT(*) AS c FROM short_term_memories WHERE scope_kind='global' OR (scope_kind='project' AND scope_key=?)`,
+        this.projectKey,
+      ),
+      vectors: count(`SELECT COUNT(*) AS c FROM memory_vectors`),
+      embeddings: this.embeddingConfig ? `${this.embeddingConfig.model} @ ${this.embeddingConfig.endpoint}` : "off",
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Embeddings
+  // ---------------------------------------------------------------------------
+
+  async tryEmbedMemory(id) {
+    if (!this.embeddingConfig) return null;
+    const row = this.getMemoryRow(id);
+    if (!row) return null;
+    const mem = this.rowToMemory(row);
+    const text = `${mem.title}\n${mem.keywords.join(", ")}\n${mem.usageScenario.join(" ")}\n${mem.content}`;
+    const vec = await embedText(text, this.embeddingConfig);
+    if (!vec) return null;
+    this.db
+      .prepare(
+        `INSERT INTO memory_vectors (memory_id, model, dim, vector, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(memory_id) DO UPDATE SET model=excluded.model, dim=excluded.dim, vector=excluded.vector, updated_at=excluded.updated_at`,
+      )
+      .run(id, this.embeddingConfig.model, vec.length, toBlob(vec), nowIso());
+    return vec.length;
+  }
+
+  async backfillVectors(limit = 100) {
+    if (!this.embeddingConfig) return { embedded: 0, pending: 0 };
+    const rows = this.db
+      .prepare(
+        `SELECT m.id FROM memories m LEFT JOIN memory_vectors v ON v.memory_id = m.id
+         WHERE m.status='active' AND v.memory_id IS NULL LIMIT ?`,
+      )
+      .all(limit);
+    let embedded = 0;
+    for (const r of rows) {
+      const dim = await this.tryEmbedMemory(r.id);
+      if (dim) embedded += 1;
+    }
+    const pending = Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM memories m LEFT JOIN memory_vectors v ON v.memory_id = m.id WHERE m.status='active' AND v.memory_id IS NULL`,
+        )
+        .get()?.c ?? 0,
+    );
+    return { embedded, pending };
+  }
+
+  // ---------------------------------------------------------------------------
+  // KV helpers
+  // ---------------------------------------------------------------------------
+
+  getKV(key) {
+    const row = this.db.prepare(`SELECT value FROM kv WHERE key = ?`).get(key);
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value);
+    } catch {
+      return row.value;
+    }
+  }
+
+  setKV(key, value) {
+    this.db
+      .prepare(
+        `INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(value), nowIso());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Markdown mirror (best effort; DB is the source of truth)
+  // ---------------------------------------------------------------------------
+
+  scopeDir(scopeKind, scopeKey) {
+    if (scopeKind === "global") return path.join(this.mirrorRoot, "global");
+    let base = "project";
+    try {
+      base = safeFilePart(path.basename(scopeKey.replace(/\//g, path.sep)), 32) || "project";
+    } catch {
+      base = "project";
+    }
+    const hash = createHash("sha1").update(String(scopeKey)).digest("hex").slice(0, 8);
+    return path.join(this.mirrorRoot, "projects", `${base}-${hash}`);
+  }
+
+  mirrorFileName(row) {
+    return `${safeFilePart(row.title, 36)}-${row.id}.md`;
+  }
+
+  renderMirrorFile(row) {
+    const usage = (() => {
+      try {
+        const u = JSON.parse(row.usage_scenario || "[]");
+        return Array.isArray(u) ? u : [];
+      } catch {
+        return [];
+      }
+    })();
+    const kw = splitKeywords(row.keywords);
+    return [
+      "---",
+      `id: ${yamlString(row.id)}`,
+      `title: ${yamlString(row.title)}`,
+      `category: ${yamlString(row.category)}`,
+      `source: ${yamlString(row.source)}`,
+      `scope: ${yamlString(row.scope_kind)}`,
+      `keywords: [${kw.map(yamlString).join(", ")}]`,
+      `usage_scenario: [${usage.map(yamlString).join(", ")}]`,
+      `created_at: ${yamlString(row.created_at)}`,
+      `updated_at: ${yamlString(row.updated_at)}`,
+      "---",
+      "",
+      row.content,
+      "",
+    ].join("\n");
+  }
+
+  mirrorUpsert(row) {
+    if (!this.filesEnabled || !row) return;
+    try {
+      const dir = this.scopeDir(row.scope_kind, row.scope_key);
+      mkdirSync(dir, { recursive: true });
+      const fileName = this.mirrorFileName(row);
+      for (const name of readdirSync(dir)) {
+        if (name !== fileName && name.endsWith(`-${row.id}.md`)) {
+          try {
+            unlinkSync(path.join(dir, name));
+          } catch {
+            // ignore
+          }
+        }
+      }
+      atomicWrite(path.join(dir, fileName), this.renderMirrorFile(row));
+      this.rebuildMirrorIndex(row.scope_kind, row.scope_key);
+    } catch (err) {
+      logWarn("mirror upsert failed", err?.message);
+    }
+  }
+
+  mirrorRemove(row) {
+    if (!this.filesEnabled || !row) return;
+    try {
+      const dir = this.scopeDir(row.scope_kind, row.scope_key);
+      if (existsSync(dir)) {
+        for (const name of readdirSync(dir)) {
+          if (name.endsWith(`-${row.id}.md`)) {
+            try {
+              unlinkSync(path.join(dir, name));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+      this.rebuildMirrorIndex(row.scope_kind, row.scope_key);
+    } catch (err) {
+      logWarn("mirror remove failed", err?.message);
+    }
+  }
+
+  rebuildMirrorIndex(scopeKind, scopeKey) {
+    if (!this.filesEnabled) return;
+    try {
+      const dir = this.scopeDir(scopeKind, scopeKey);
+      mkdirSync(dir, { recursive: true });
+      const rows =
+        scopeKind === "global"
+          ? this.db
+              .prepare(`SELECT * FROM memories WHERE status='active' AND scope_kind='global' ORDER BY updated_at DESC`)
+              .all()
+          : this.db
+              .prepare(
+                `SELECT * FROM memories WHERE status='active' AND scope_kind='project' AND scope_key=? ORDER BY updated_at DESC`,
+              )
+              .all(scopeKey);
+      const lines = [
+        `# Memory index — ${scopeKind === "global" ? "global" : `project ${scopeKey}`}`,
+        "",
+        `> Auto-generated by opencode-qoder-memory. ${rows.length} active memories. Edit memories via the memory tools, not by hand.`,
+        "",
+      ];
+      const groups = new Map();
+      for (const raw of rows) {
+        const g = categoryGroup(raw.category);
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(raw);
+      }
+      const ordered = [...groups.entries()].sort(
+        (a, b) => (GROUP_ORDER.indexOf(a[0]) + 1 || 99) - (GROUP_ORDER.indexOf(b[0]) + 1 || 99),
+      );
+      for (const [g, items] of ordered) {
+        lines.push(`## ${GROUP_DISPLAY[g] ?? g}`, "");
+        for (const raw of items) {
+          const mem = this.rowToMemory(raw);
+          const usage = mem.usageScenario.length ? ` — ${mem.usageScenario.join("; ")}` : "";
+          lines.push(`- [${mem.title}](${this.mirrorFileName(raw)})${usage}`);
+        }
+        lines.push("");
+      }
+      if (rows.length === 0) lines.push("_No memories yet._", "");
+      atomicWrite(path.join(dir, "MEMORY.md"), lines.join("\n"));
+    } catch (err) {
+      logWarn("mirror index rebuild failed", err?.message);
+    }
+  }
+
+  rebuildAllMirrorIndexes() {
+    if (!this.filesEnabled) return;
+    this.rebuildMirrorIndex("global", "");
+    const projects = this.db
+      .prepare(`SELECT DISTINCT scope_key FROM memories WHERE scope_kind='project'`)
+      .all();
+    for (const p of projects) this.rebuildMirrorIndex("project", p.scope_key);
+  }
+}
+
+export { formatTimestamp };
