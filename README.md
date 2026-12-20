@@ -2,9 +2,9 @@
 
 给 OpenCode 用的本地持久记忆系统，沿用 Qoder Memory 的工具契约与记忆分类，但**不依赖任何 Qoder 守护进程、远程服务或 LM Studio**：
 
-- **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `UpdateMemory` 三个工具，并把「记忆概览 + 读写规则」作为 MCP `instructions` 注入系统提示。
+- **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `UpdateMemory` 三个工具，并把原则性读写规则作为 MCP `instructions` 注入系统提示（不含概览快照，概览由插件实时注入）。
 - **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：
-  - `context` hook：每次请求推入字节级稳定的系统块（概览目录 + 读写规则，仅在新回合且记忆变化时刷新）；每轮把相关记忆正文作为临时内容贴在当轮 user 消息末尾，保持 prompt cache 命中。
+  - `context` hook：每次请求推入字节级稳定的系统块（记忆概览，仅在新回合且记忆变化时刷新）；每轮把相关记忆正文作为临时内容贴在当轮 user 消息末尾，保持 prompt cache 命中，并保证同一份内容不会在上下文里重复累积。
   - 事件订阅：每回合结束（防抖后）读取会话记录，用可选 LLM 做一次反思，自动沉淀长期记忆并生成短期任务摘要。
 - **存储**：SQLite（`node:sqlite`，WAL + FTS5）为唯一事实源，Markdown 文件镜像（每条记忆一个 `.md` + `MEMORY.md` 索引）方便人直接浏览。
 - **检索**：中文双字切分 + 英文词切分的 FTS5（bm25 排序）；可选 OpenAI 兼容 embeddings 做混合检索，失败自动降级为纯 FTS5。
@@ -109,23 +109,27 @@ test/              node:test 测试（store / MCP stdio 端到端 / plugin）
 
 三处引导共同作用，措辞都是**原则性引导**而不是场景清单（避免限制模型判断），只保留一条硬触发：
 
-1. MCP `instructions`（每次 `initialize` 时生成，OpenCode 注入系统提示）：概览目录 + 原则性读写规则。
+1. MCP `instructions`（OpenCode 建立 MCP 连接时读取一次并注入系统提示）：只含稳定的原则性读写规则，**不内嵌概览**——概览会随记忆增删改变化，若写进 instructions 会过期，并与插件注入的新概览在系统提示里形成两份副本。
    - **读**：记忆是模型自己的长期上下文，不是外部数据库；当回答或行动可能取决于用户过去说过的偏好、习惯、环境、约定、术语或决定，而上下文里还没有相关记忆时，先看概览再按需 `GetMemory` / `SearchMemory`；概览标题只是线索，搜不到不代表不存在；不确定某个词是否有用户特定含义时先查。
    - **写**：用户明确说「记住 / 记下来 / 别忘了 / remember」时**当轮必须**用 `UpdateMemory` 写入（`source=user`）；其余情况靠原则引导——用户陈述长期有效的偏好、纠正、约束、决定及原因、可复用经验、稳定事实时，当轮主动写入，不等自动反思；拿不准是否值得长期保留时倾向先记；流水账、显而易见的事和密钥不记。关于「人」的事实（身份、别名/术语、设备/环境、习惯、长期目标）进 global，关于当前仓库的事实进 project。
-2. 插件 `context` hook 注入的稳定系统块同样附带上述读写引导（每次请求都在）。
+2. 插件 `context` hook 注入的稳定系统块：实时概览目录 + 一句指向 MCP instructions 的提示（读写规则只在 MCP instructions 里出现一次，不重复）。
 3. 插件自动反思（可选）：回合结束后由 LLM 从对话里补漏抽取候选长期记忆与短期任务摘要。
 
 ### 2. 注入策略与提示词缓存（`src/plugin.mjs` 的 `context` hook）
 
 OpenCode 每次模型调用都会重新组装 `event.system` 与 `event.messages`，并默认在 tools、system 首尾和对话尾部放缓存断点。为了既让模型始终看得到记忆、又不破坏 prompt cache：
 
-- **常驻系统块（稳定）**：每个会话维护一份 `<opencode_memory>` 系统块 = `<memory_overview>`（按 global/project + 分组列出标题、`[U]` 标记、keywords、usage_scenario、短期摘要 digest）+ 读写规则。**每次请求都推入完全相同的文本**（不是只推首轮）；只在**新用户回合开始时**若概览版本变化（有记忆增删改/短期摘要变化）才重建一次，工具循环中途绝不改动。这样 tools + system 前缀始终命中缓存。
+- **常驻系统块（稳定）**：每个会话维护一份 `<opencode_memory>` 系统块 = `<memory_overview>`（按 global/project + 分组列出标题、`[U]` 标记、keywords、usage_scenario、短期摘要 digest）+ 简短提示。**每次请求都推入完全相同的文本**（不是只推首轮）；只在**新用户回合开始时**若概览版本变化（有记忆增删改/短期摘要变化）才重建一次，工具循环中途绝不改动。这样 tools + system 前缀始终命中缓存。
+- **防重复注入**：
+  - 系统块带 `metadata.opencodeMemory = "system"` 标记，每次推入前先移除自己之前推入的副本，即使 OpenCode 复用同一个 `event.system` 数组也只会有一份；
+  - 若组装好的 system 里已包含完全相同的概览文本则跳过推入（兜底其他来源的重复）；
+  - 召回块以 `<!-- opencode-memory:recall -->` 标记开头，贴到 user 消息前先剥离旧标记块，保证同一条消息永远只有一份召回块；注入只作用于发往模型的临时消息，不写入会话持久历史（实测 `session.context()` 中无注入标记），所以不会跨回合累积。
 - **按轮召回（贴在用户消息上）**：每个新用户回合用最新用户消息做混合检索（跳过「好的/谢谢/继续」等寒暄和过短文本），要求 FTS 命中或向量相似度 ≥ 0.35，最多 4 条（每条正文最多 3500 字符）。召回块作为临时文本追加到**该回合最后一条 user 消息**的 content 末尾（只影响本次发往模型的消息，不写入持久历史）：
   - 同一回合内多步工具调用复用同一份召回块，且它位于已缓存的对话前缀内，后续步骤能命中缓存；
   - 不把动态召回塞进 system，避免每次请求都让整个 system + 对话缓存失效；
   - 召回不做跨回合去重：临时注入不会留在下一回合的持久历史里，所以新回合重新按需召回。
 - 会话压缩后（`compaction` hook）重置状态，下一次请求重新生成系统块并重新召回。
-- 调试日志 `injected context` 记录 `overview`（系统块是否刷新）、`memories`（本轮召回 id）、`systemChars`、`recallChars`、`attached`（是否成功贴到 user 消息）。
+- 调试日志 `injected context` 记录 `overview`（系统块是否刷新）、`systemPushed`（是否真的推入系统块）、`memories`（本轮召回 id）、`systemChars`、`recallChars`、`attached`（是否成功贴到 user 消息）、`existingRecallParts`（剥离掉的旧召回块数量，正常恒为 0）。
 
 ### 3. 自动反思（事件订阅）
 

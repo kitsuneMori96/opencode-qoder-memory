@@ -158,8 +158,9 @@ describe("OpenCode plugin: context injection", () => {
       assert.match(text1, /<memory_overview>/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
-      assert.match(text1, /Memory write rule|Memory is your persistent long-term context/);
+      assert.match(text1, /memory MCP instructions/);
       assert.match(text1, /UpdateMemory/);
+      assert.doesNotMatch(text1, /Memory is your persistent long-term context/);
       // Recall is attached to the user message, not to the system prompt.
       assert.doesNotMatch(text1, /<recalled_memories>/);
       assert.match(recallText(event1), /<recalled_memories>/);
@@ -176,6 +177,25 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(event2.system.length, 1);
       assert.equal(event2.system[0].text, text1);
       assert.match(recallText(event2), /用户希望所有回复使用简体中文/);
+
+      // Even if OpenCode hands back a message array that already carries our
+      // injected part, it is replaced rather than appended again (no duplicate
+      // recall blocks can accumulate).
+      const shared = userMsg("m1", "以后回答请用中文，简洁一点");
+      const event2b = { sessionID: "ses_1", messages: [shared], system: [] };
+      await onContext(event2b);
+      const event2d = { sessionID: "ses_1", messages: [event2b.messages[0]], system: [] };
+      await onContext(event2d);
+      const finalMsg = event2d.messages[0];
+      const partsAfter = finalMsg.content.filter((p) => p.type === "text");
+      assert.equal(partsAfter.length, 2); // original user text + one recall block
+      assert.equal((recallText({ messages: [finalMsg] }).match(/<recalled_memories>/g) || []).length, 1);
+      // System block is also idempotent if the same system array is reused.
+      const reusedSystem = [...event2b.system];
+      const event2c = { sessionID: "ses_1", messages: [userMsg("m1", "以后回答请用中文，简洁一点")], system: reusedSystem };
+      await onContext(event2c);
+      assert.equal(event2c.system.length, 1);
+      assert.equal(event2c.system[0].text, text1);
 
       // New user message that matches nothing: system stays byte-identical and
       // no recall is attached.

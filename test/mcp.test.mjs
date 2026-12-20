@@ -97,7 +97,10 @@ describe("MCP stdio server end-to-end", () => {
     assert.equal(res.result.serverInfo.name, "opencode-memory");
     assert.equal(res.result.capabilities.tools.listChanged, false);
     assert.match(res.result.instructions, /UpdateMemory/);
-    assert.match(res.result.instructions, /<memory_overview>/);
+    assert.match(res.result.instructions, /SearchMemory/);
+    // Overview is owned by the plugin (fresh per session); MCP instructions
+    // must not embed a snapshot that goes stale and duplicates it.
+    assert.doesNotMatch(res.result.instructions, /<memory_overview>/);
     srv.notify("notifications/initialized", {});
     const pong = await srv.request("ping", {});
     assert.deepEqual(pong.result, {});

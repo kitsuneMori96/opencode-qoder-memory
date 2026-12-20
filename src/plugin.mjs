@@ -432,11 +432,13 @@ export default {
           if (oldest !== undefined) sessions.delete(oldest);
         }
         st = {
-          // Stable system block (overview + guidance) pushed on EVERY request
-          // so the provider prefix cache stays valid; refreshed only on a new
-          // user turn when the overview version changes.
+          // Stable system block (overview + short pointer) for this session;
+          // refreshed only on a new user turn when the overview version
+          // changes. It is pushed every request unless the assembled system
+          // prompt already contains the identical overview text.
           systemText: null,
           overviewVersion: null,
+          overviewText: null,
           // Last user turn key and the recall block computed for that turn.
           // The block is attached to the turn's user message on every request
           // in the turn (tool-loop continuations reuse it verbatim).
@@ -449,34 +451,79 @@ export default {
       return st;
     };
 
+    // Marker lets us recognise a previously injected recall part and strip it
+    // before re-attaching. Even if OpenCode ever shares/reuses the outgoing
+    // message array between requests, the recall block can never accumulate
+    // into duplicated copies.
+    const RECALL_MARK = "<!-- opencode-memory:recall -->";
+    const isRecallPart = (part) =>
+      part?.type === "text" && typeof part.text === "string" && part.text.startsWith(RECALL_MARK);
+
     // Attach transient text to the current turn's user message so the
     // conversation prefix (including this block) stays cacheable across
     // tool-loop steps, instead of mutating the system prompt every request.
     const attachToTurn = (messages, lastUserIndex, text) => {
+      const marked = `${RECALL_MARK}\n${text}`;
       const msg = messages[lastUserIndex];
-      if (!msg) return false;
-      const part = { type: "text", text };
-      if (Array.isArray(msg.content)) {
-        const next = { ...msg, content: [...msg.content, part] };
+      if (msg && Array.isArray(msg.content)) {
+        let existing = 0;
+        const base = [];
+        for (const part of msg.content) {
+          if (isRecallPart(part)) existing += 1;
+          else base.push(part);
+        }
+        const next = { ...msg, content: [...base, { type: "text", text: marked }] };
         try {
           messages[lastUserIndex] = next;
-          return true;
+          return { attached: true, existing };
         } catch {
           // fall through to in-place / appended message
         }
         try {
-          msg.content.push(part);
-          return true;
+          msg.content.length = 0;
+          for (const part of base) msg.content.push(part);
+          msg.content.push({ type: "text", text: marked });
+          return { attached: true, existing };
         } catch {
           // fall through
         }
       }
+      // Fallback: strip any earlier transient recall-only messages first.
+      let stripped = 0;
       try {
-        messages.push({ role: "user", content: [part] });
-        return true;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const m = messages[i];
+          const parts = Array.isArray(m?.content) ? m.content : [];
+          if (parts.length > 0 && parts.every(isRecallPart)) {
+            messages.splice(i, 1);
+            stripped += 1;
+          }
+        }
+        messages.push({ role: "user", content: [{ type: "text", text: marked }] });
+        return { attached: true, existing: stripped };
       } catch {
-        return false;
+        return { attached: false, existing: stripped };
       }
+    };
+
+    // Guard against duplicate overview injection: if the already-assembled
+    // system prompt (e.g. a reused event.system array or another plugin) still
+    // contains this exact overview, do not push a second copy. Normally the
+    // MCP instructions carry no overview, so the plugin's block is the single
+    // fresh copy.
+    const systemContainsOverview = (system, overviewText) => {
+      if (!overviewText) return false;
+      const parts = Array.isArray(system) ? system : [];
+      for (const part of parts) {
+        if (typeof part?.text === "string" && part.text.includes(overviewText)) return true;
+        const list = part?.metadata?.experimental?.instructions;
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (typeof item?.text === "string" && item.text.includes(overviewText)) return true;
+          }
+        }
+      }
+      return false;
     };
 
     const cleanupFns = [];
@@ -516,14 +563,20 @@ export default {
                 const result = await store.searchMemory({ query: userText, limit: 6 });
                 const selected = [];
                 const seen = new Set();
+                let recallChars = 0;
+                const RECALL_TOTAL_BUDGET = 6000;
+                const RECALL_PER_MEMORY = 2500;
                 for (const item of result.longTerm) {
                   const m = item.memory ?? item;
                   if (seen.has(m.id)) continue;
                   const strongFts = item.matchedBy?.includes("fts");
                   const strongVec = (item.vecSim ?? 0) >= 0.35;
                   if (!strongFts && !strongVec) continue;
+                  const cost = Math.min(String(m.content ?? "").length, RECALL_PER_MEMORY) + 220;
+                  if (selected.length > 0 && recallChars + cost > RECALL_TOTAL_BUDGET) break;
                   seen.add(m.id);
                   selected.push(m);
+                  recallChars += cost;
                   if (selected.length >= 4) break;
                 }
                 if (selected.length > 0) {
@@ -546,35 +599,58 @@ export default {
             // turn when memories changed (never mid tool loop).
             const overviewVersion = store.getOverviewVersion();
             let systemRefreshed = false;
-            if (st.systemText == null || (isNewUserTurn && st.overviewVersion !== overviewVersion)) {
+            if (
+              st.systemText == null ||
+              (isNewUserTurn && st.overviewVersion !== overviewVersion)
+            ) {
               const overviewText = renderOverview(store, store.getOverview());
+              st.overviewText = overviewText;
               st.systemText = buildContextBlock({
                 mode: store.mode,
                 overviewText,
                 includeOverview: true,
-                includeWriteGuidance: true,
+                includeWriteGuidance: false,
+                note:
+                  'Memory tools and principles are in the memory MCP instructions above. If the user says to remember / 记住 / 记下来, save it this turn with UpdateMemory (source="user"). This overview is kept current.',
               });
               st.overviewVersion = overviewVersion;
               systemRefreshed = true;
             }
-            event.system.push({ type: "text", text: st.systemText });
+            // Strip any copy of our own system part before deciding, so a
+            // reused event.system can never accumulate duplicate blocks.
+            for (let i = event.system.length - 1; i >= 0; i -= 1) {
+              if (event.system[i]?.metadata?.opencodeMemory === "system") event.system.splice(i, 1);
+            }
+            const coveredByInstructions = systemContainsOverview(event.system, st.overviewText);
+            if (!coveredByInstructions) {
+              event.system.push({
+                type: "text",
+                text: st.systemText,
+                metadata: { opencodeMemory: "system" },
+              });
+            }
 
             // Per-turn recall goes into the turn's user message (transient,
             // outgoing request only), not into the system prompt: this keeps
             // the system/tools prefix stable and lets the cached prefix include
             // the turn's user message across tool-loop steps.
             let attached = false;
+            let existingRecallParts = 0;
             if (st.turnBlock && lastUserIndex >= 0) {
-              attached = attachToTurn(messages, lastUserIndex, st.turnBlock);
+              const res = attachToTurn(messages, lastUserIndex, st.turnBlock);
+              attached = res.attached;
+              existingRecallParts = res.existing;
             }
-            if (isNewUserTurn || systemRefreshed) {
+            if (isNewUserTurn || systemRefreshed || existingRecallParts > 0) {
               logDebug("injected context", {
                 sessionID,
                 overview: systemRefreshed,
+                systemPushed: !coveredByInstructions,
                 memories: st.turnMemoryIds,
-                systemChars: st.systemText.length,
+                systemChars: coveredByInstructions ? 0 : st.systemText.length,
                 recallChars: st.turnBlock.length,
                 attached,
+                existingRecallParts,
               });
             }
           } catch (err) {

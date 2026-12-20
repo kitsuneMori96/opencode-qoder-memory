@@ -188,19 +188,19 @@ export function renderOverview(store, overview) {
 }
 
 export function buildInstructions(store) {
-  const overview = store.getOverview();
+  // Keep the MCP instructions stable and overview-free: OpenCode requests the
+  // server instructions only once when the MCP connection is established, so
+  // an embedded overview would go stale as memories change. The plugin owns
+  // the live overview (injected into the system prompt and refreshed on new
+  // user turns when the overview version changes); this also guarantees the
+  // overview exists only once in the system prompt, never as stale + fresh
+  // copies. Clients without the plugin can call SearchMemory instead.
   return [
     `Persistent memory is provided by the local MCP server "${SERVER_NAME}" (tools: SearchMemory, GetMemory, UpdateMemory; under Code Mode call tools.memory.SearchMemory / tools.memory.GetMemory / tools.memory.UpdateMemory). Memory survives across sessions and is shared between the global scope and this project's scope.`,
     "",
-    "Reading:",
-    "- Memory is your own long-term context, not an external database. When an answer or action could depend on the user's prior preferences, habits, environment, terminology, conventions or decisions and the relevant memory is not already in your context, consult the overview below and retrieve it: GetMemory for exact titles, SearchMemory with one complete sentence when unsure.",
-    "- Overview titles are leads; an empty search does not prove absence. Memory bodies are authoritative notes from earlier sessions; apply them when relevant, but current user instructions and live files win when they conflict.",
-    "",
     buildWriteGuidance(store.mode),
     "",
-    "<memory_overview>",
-    renderOverview(store, overview),
-    "</memory_overview>",
+    "The memory overview is injected into context automatically when the OpenCode memory plugin is active; if you do not see one, call SearchMemory to discover stored memories.",
   ].join("\n");
 }
 
@@ -278,7 +278,14 @@ export function renderInjectedMemory(m, maxChars = 3500) {
   ].join("\n");
 }
 
-export function buildContextBlock({ mode, overviewText, memories = [], includeOverview = false, includeWriteGuidance = false, note = null }) {
+export function buildContextBlock({
+  mode,
+  overviewText,
+  memories = [],
+  includeOverview = false,
+  includeWriteGuidance = false,
+  note = null,
+}) {
   const parts = [];
   parts.push(`<opencode_memory server="${SERVER_NAME}">`);
   if (note) parts.push(note);
