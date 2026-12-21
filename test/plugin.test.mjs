@@ -88,11 +88,12 @@ describe("OpenCode plugin: context injection", () => {
       await onContext(event1);
       assert.equal(event1.system.length, 1);
       const text1 = event1.system[0].text;
-      assert.match(text1, /<opencode_memory server="memory">/);
       assert.match(text1, /<memory_overview>/);
+      assert.doesNotMatch(text1, /opencode_memory server/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
-      assert.match(text1, /Stored: 2 memories/);
+      assert.match(text1, /Global \(1\):/);
+      assert.match(text1, /Project \(1\):/);
       // Recall is attached to the user message, not to the system prompt.
       assert.doesNotMatch(text1, /<recalled_memories>/);
       assert.match(recallText(event1), /<recalled_memories>/);
@@ -203,6 +204,44 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(event5.system.length, 1);
       assert.match(event5.system[0].text, /<memory_overview>/);
       assert.match(event5.system[0].text, /新增的自动记忆/);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("does not recall for a single generic title token", async () => {
+    const store = new MemoryStore({ home, projectDir, env: process.env });
+    store.createMemory({
+      title: "opencode-qoder-memory 的注入与缓存策略（v2）",
+      content: "固定提示词总量要被严格控制，旧版策略。",
+      keywords: "opencode, memory, cache",
+      scope: "global",
+    });
+    store.createMemory({
+      title: "规范优先于已产出内容",
+      content: "旧内容不应出现在无关对话里。",
+      keywords: "规范, 内容",
+      scope: "global",
+    });
+    store.close();
+    const { ctx, hooks } = createFakeCtx({ directory: projectDir });
+    const cleanup = await plugin.setup(ctx);
+    try {
+      const onContext = hooks.get("context");
+      const event = {
+        sessionID: "ses_generic",
+        messages: [
+          {
+            id: "u1",
+            role: "user",
+            content: [{ type: "text", text: "现在对话还没开始的时候 固定会注入的是什么内容 如何优化" }],
+          },
+        ],
+        system: [],
+      };
+      await onContext(event);
+      assert.equal(event.system.length, 1);
+      assert.equal(event.messages[0].content.length, 1);
     } finally {
       await cleanup();
     }

@@ -69,22 +69,17 @@ export function buildInstructions() {
 }
 
 export function renderOverview(store, overview) {
-  const lines = [];
-  lines.push(`Memory overview — project: ${overview.projectDir}`);
-  lines.push(
-    `Stored: ${overview.total} memories (global: ${overview.scopeCounts.global}, project: ${overview.scopeCounts.project})${overview.truncated ? `; showing first ${overview.included}, use SearchMemory for more` : ""}`,
-  );
-  const renderScope = (label, items) => {
-    lines.push("");
-    lines.push(`${label} (${items.length}):`);
+  const lines = ["Memory overview"];
+  const renderScope = (label, items, total) => {
+    lines.push(`${label} (${items.length}${items.length < total ? `/${total}` : ""}):`);
     if (items.length === 0) {
       lines.push("- (none)");
       return;
     }
     for (const m of items) lines.push(`- ${m.title}`);
   };
-  renderScope("Global", overview.global);
-  renderScope("Project", overview.project);
+  renderScope("Global", overview.global, overview.scopeCounts.global);
+  renderScope("Project", overview.project, overview.scopeCounts.project);
   return lines.join("\n");
 }
 
@@ -137,12 +132,6 @@ export function buildRecallBlock(memories = [], { maxChars = 600 } = {}) {
   return parts.join("\n");
 }
 
-export function buildContextBlock({ overviewText = null, note = null }) {
-  const parts = [`<opencode_memory server="${SERVER_NAME}">`];
-  if (note) parts.push(note);
-  if (overviewText) {
-    parts.push("<memory_overview>", overviewText, "</memory_overview>");
-  }
-  parts.push("</opencode_memory>");
-  return parts.join("\n");
+export function buildOverviewBlock(overviewText) {
+  return `<memory_overview>\n${overviewText}\n</memory_overview>`;
 }

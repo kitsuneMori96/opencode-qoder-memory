@@ -7,7 +7,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { buildContextBlock, buildRecallBlock, renderOverview } from "./contract.mjs";
+import { buildOverviewBlock, buildRecallBlock, renderOverview } from "./contract.mjs";
 import { MemoryStore } from "./store.mjs";
 import { analyzeTokens } from "./text.mjs";
 
@@ -237,7 +237,7 @@ export default {
             if (st.systemText == null || (isNewUserTurn && st.overviewVersion !== overviewVersion)) {
               const overviewText = renderOverview(store, store.getOverview());
               st.overviewText = overviewText;
-              st.systemText = buildContextBlock({ overviewText });
+              st.systemText = buildOverviewBlock(overviewText);
               st.overviewVersion = overviewVersion;
             }
 

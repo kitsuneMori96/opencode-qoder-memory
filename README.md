@@ -72,9 +72,9 @@ test/              node:test 测试（store / MCP stdio / plugin）
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块**：每次请求推入字节级稳定的 `<opencode_memory>` 块，只含 `<memory_overview>`（global/project 标题列表，默认每 scope 最多 40 条）。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **常驻系统块**：每次请求推入字节级稳定的 `<memory_overview>` 块（无外层包裹），内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 20 条；不再带项目路径与冗长统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
-- **按轮召回**：每个新用户回合用最新用户消息做标题/关键词限定检索（`titleOnly`，避免正文泛词误召回），最多取 2 条；每条只注入 `### 标题 [id]` + 围绕命中词的片段（截断到 600 字符），不再带 scope/source/keywords 元信息与外层包裹提示。以 `<!-- opencode-memory:recall -->` 标记贴到该回合最后一条 user 消息末尾（只作用于发往模型的临时消息，不写入持久历史）；同一回合复用，不跨回合累加。需要完整正文时模型会调用 `GetMemory`。
+- **按轮召回**：每个新用户回合用最新用户消息做标题/关键词限定检索（`titleOnly`，需共享至少 2 个词元，或单个词元覆盖标题 ≥20%，避免正文泛词与单个泛词误召回），最多取 2 条；每条只注入 `### 标题 [id]` + 围绕命中词的片段（截断到 600 字符），不再带 scope/source/keywords 元信息与外层包裹提示。以 `<!-- opencode-memory:recall -->` 标记贴到该回合最后一条 user 消息末尾（只作用于发往模型的临时消息，不写入持久历史）；同一回合复用，不跨回合累加。需要完整正文时模型会调用 `GetMemory`。
 - **压缩后**（`compaction` hook）重置会话注入状态。
 
 ## 存储与迁移
@@ -100,7 +100,7 @@ test/              node:test 测试（store / MCP stdio / plugin）
 | `OPENCODE_MEMORY_DATABASE_PATH` | `<home>/memory.db` | DB 路径覆盖 |
 | `OPENCODE_MEMORY_PROJECT` | `process.cwd()`（插件用 `ctx.location.directory`） | project scope 对应目录 |
 | `OPENCODE_MEMORY_PROJECT_KEY` | 空 | 直接指定 project scope key |
-| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `40` | 每个 scope 概览最多列出的条数 |
+| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `20` | 每个 scope 概览最多列出的条数 |
 | `OPENCODE_MEMORY_DEBUG` | 关 | 插件把调试日志写入 `<home>/debug.log` |
 | `OPENCODE_MEMORY_DEBUG_FILE` | `<home>/debug.log` | 调试日志路径 |
 | `OPENCODE_MEMORY_INJECT` | `1` | 插件是否注入上下文 |

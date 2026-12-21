@@ -243,7 +243,7 @@ export class MemoryStore {
     );
     this.projectCanonical = options.projectCanonical ? normalizePathForLookup(options.projectCanonical) : null;
     this._explicitProjectKey = options.projectKey || env.OPENCODE_MEMORY_PROJECT_KEY || null;
-    const limit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 40);
+    const limit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 20);
     this.overviewLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 40;
     this.migratedFromV2 = false;
     this.backupPath = null;
@@ -750,10 +750,15 @@ export class MemoryStore {
       const queryTokens = new Set(analyzeTokens(query));
       rows = rows
         .filter((row) => {
-          for (const token of analyzeTokens(`${row.title} ${row.keywords}`)) {
-            if (queryTokens.has(token)) return true;
+          const titleTokens = new Set(analyzeTokens(row.title));
+          const matchTokens = new Set(analyzeTokens(`${row.title} ${row.keywords}`));
+          let shared = 0;
+          for (const token of queryTokens) {
+            if (matchTokens.has(token)) shared += 1;
           }
-          return false;
+          // Require more than a single generic shared token, unless it covers
+          // a meaningful share of the title (e.g. "语言" in "回答语言偏好").
+          return shared >= 2 || (shared >= 1 && shared / Math.max(1, titleTokens.size) >= 0.2);
         })
         .slice(0, limit);
     }
