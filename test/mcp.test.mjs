@@ -114,7 +114,9 @@ describe("MCP stdio server end-to-end", () => {
     assert.equal(save.inputSchema.properties.usage_scenario, undefined);
     assert.deepEqual(save.inputSchema.properties.scope.enum, ["global", "project"]);
     assert.deepEqual(save.inputSchema.properties.source.enum, ["user", "auto"]);
-    assert.equal(save.inputSchema.anyOf.length, 2);
+    assert.equal(save.annotations, undefined);
+    assert.equal(save.inputSchema.anyOf, undefined);
+    assert.match(save.description, /title\+content/);
     const del = res.result.tools.find((t) => t.name === "DeleteMemory");
     assert.deepEqual(del.inputSchema.required, ["id"]);
     assert.deepEqual(Object.keys(del.inputSchema.properties), ["id"]);
@@ -204,7 +206,7 @@ describe("fixed prompt budget", () => {
     const instructions = buildInstructions();
     const tools = buildToolDefs().map((t) => JSON.stringify(t)).join("");
     const total = instructions.length + tools.length;
-    assert.ok(total < 1400, `fixed memory prompt grew to ${total} chars`);
+    assert.ok(total < 1000, `fixed memory prompt grew to ${total} chars`);
   });
 });
 

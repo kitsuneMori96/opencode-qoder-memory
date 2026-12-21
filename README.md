@@ -67,8 +67,8 @@ test/              node:test 测试（store / MCP stdio / plugin）
 ## 固定提示词
 
 - `instructions` 仅一句（87 字符）：告知模型有持久记忆系统及其 global/project 划分，读写方式由工具描述自然表达。
-- 四个工具 schema 合计约 1.24k 字符，参数描述只保留默认值等必要信息。
-- 固定开销合计约 1.37k 字符（测试预算上限 1,400）；加上真实记忆库的 `<memory_overview>` 系统块（完整标题列表约 1.5k），对话起始固定注入约 2.9k 字符。
+- 四个工具 schema 合计约 0.90k 字符：去掉 annotations、`maxItems`、`anyOf` 与参数级 description，必要约束（按 id 更新、默认 scope/source）压进一句工具描述。
+- 固定开销合计约 0.98k 字符（测试预算上限 1,000）；加上真实记忆库的 `<memory_overview>` 系统块（完整标题列表约 1.6k），对话起始固定注入约 2.6k 字符。
 
 ## 注入策略（`src/plugin.mjs`）
 

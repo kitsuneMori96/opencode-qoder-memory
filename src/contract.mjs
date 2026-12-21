@@ -6,59 +6,48 @@ export const SERVER_VERSION = "0.3.0";
 export function buildToolDefs() {
   const getMemory = {
     name: "GetMemory",
-    description: "Read memories by exact title.",
+    description: "Read by exact title.",
     inputSchema: {
       type: "object",
-      properties: {
-        titles: { type: "array", items: { type: "string" }, maxItems: 5 },
-      },
+      properties: { titles: { type: "array", items: { type: "string" } } },
       required: ["titles"],
     },
-    annotations: { readOnlyHint: true },
   };
 
   const searchMemory = {
     name: "SearchMemory",
-    description: "Search memories by topic before tasks that may have prior context (one sentence).",
+    description: "Search by topic before tasks with prior context.",
     inputSchema: {
       type: "object",
-      properties: {
-        query: { type: "string" },
-      },
+      properties: { query: { type: "string" } },
       required: ["query"],
     },
-    annotations: { readOnlyHint: true },
   };
 
   const saveMemory = {
     name: "SaveMemory",
-    description: "Create a memory, or update one by id. Never store secrets or logs.",
+    description: "Create (title+content), or update by id. scope default project, source default auto. No secrets/logs.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
         content: { type: "string" },
-        keywords: { type: "string", description: "Comma-separated." },
-        scope: { type: "string", enum: ["global", "project"], description: "Default project." },
-        source: { type: "string", enum: ["user", "auto"], description: "Default auto." },
+        keywords: { type: "string" },
+        scope: { type: "string", enum: ["global", "project"] },
+        source: { type: "string", enum: ["user", "auto"] },
       },
-      anyOf: [{ required: ["title", "content"] }, { required: ["id"] }],
     },
-    annotations: { readOnlyHint: false, destructiveHint: true },
   };
 
   const deleteMemory = {
     name: "DeleteMemory",
-    description: "Delete a memory by id.",
+    description: "Delete by id.",
     inputSchema: {
       type: "object",
-      properties: {
-        id: { type: "string" },
-      },
+      properties: { id: { type: "string" } },
       required: ["id"],
     },
-    annotations: { readOnlyHint: false, destructiveHint: true },
   };
 
   return [getMemory, searchMemory, saveMemory, deleteMemory];
