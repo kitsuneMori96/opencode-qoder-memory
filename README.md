@@ -67,8 +67,8 @@ test/              node:test 测试（store / MCP stdio / plugin）
 ## 固定提示词
 
 - `instructions` 仅一句（87 字符）：告知模型有持久记忆系统及其 global/project 划分，读写方式由工具描述自然表达。
-- 四个工具 schema 合计约 2.15k 字符。
-- 固定开销合计约 2.24k 字符（测试预算上限 2,500）。
+- 四个工具 schema 合计约 1.24k 字符，参数描述只保留默认值等必要信息。
+- 固定开销合计约 1.32k 字符（测试预算上限 1,400）。
 
 ## 注入策略（`src/plugin.mjs`）
 

@@ -204,7 +204,7 @@ describe("fixed prompt budget", () => {
     const instructions = buildInstructions();
     const tools = buildToolDefs().map((t) => JSON.stringify(t)).join("");
     const total = instructions.length + tools.length;
-    assert.ok(total < 2500, `fixed memory prompt grew to ${total} chars`);
+    assert.ok(total < 1400, `fixed memory prompt grew to ${total} chars`);
   });
 });
 

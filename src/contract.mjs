@@ -6,17 +6,11 @@ export const SERVER_VERSION = "0.3.0";
 export function buildToolDefs() {
   const getMemory = {
     name: "GetMemory",
-    description:
-      "Read full memory bodies by exact title (from the overview, search results or injected blocks). A miss does not prove absence.",
+    description: "Read memories by exact title.",
     inputSchema: {
       type: "object",
       properties: {
-        titles: {
-          type: "array",
-          items: { type: "string" },
-          maxItems: 5,
-          description: "1-5 exact titles copied verbatim.",
-        },
+        titles: { type: "array", items: { type: "string" }, maxItems: 5 },
       },
       required: ["titles"],
     },
@@ -25,15 +19,11 @@ export function buildToolDefs() {
 
   const searchMemory = {
     name: "SearchMemory",
-    description:
-      "Search persistent memory by topic when an answer may depend on what the user told you, or when unsure whether it is stored. An empty result does not prove absence.",
+    description: "Search memories by topic (one sentence).",
     inputSchema: {
       type: "object",
       properties: {
-        query: {
-          type: "string",
-          description: "One complete sentence with topic and context.",
-        },
+        query: { type: "string" },
       },
       required: ["query"],
     },
@@ -42,37 +32,16 @@ export function buildToolDefs() {
 
   const saveMemory = {
     name: "SaveMemory",
-    description:
-      'Create a memory, or update one by id. Never store secrets, tokens or raw logs.\nExample: {"title":"...","content":"...","scope":"project"} or {"id":"mem_...","content":"..."}.',
+    description: "Create a memory, or update one by id. Never store secrets or logs.",
     inputSchema: {
       type: "object",
       properties: {
-        id: {
-          type: "string",
-          description: "Existing memory id to update. Omit to create.",
-        },
-        title: {
-          type: "string",
-          description: "Required on create; unique in scope, one line, max 100 chars.",
-        },
-        content: {
-          type: "string",
-          description: "Required on create; replaces the body on update.",
-        },
-        keywords: {
-          type: "string",
-          description: "Optional comma-separated keywords.",
-        },
-        scope: {
-          type: "string",
-          enum: ["global", "project"],
-          description: "Create only. global = about the user; project = this workspace (default).",
-        },
-        source: {
-          type: "string",
-          enum: ["user", "auto"],
-          description: "user = stated or confirmed by the user; auto = own notes (default).",
-        },
+        id: { type: "string" },
+        title: { type: "string" },
+        content: { type: "string" },
+        keywords: { type: "string", description: "Comma-separated." },
+        scope: { type: "string", enum: ["global", "project"], description: "Default project." },
+        source: { type: "string", enum: ["user", "auto"], description: "Default auto." },
       },
       anyOf: [{ required: ["title", "content"] }, { required: ["id"] }],
     },
@@ -81,12 +50,11 @@ export function buildToolDefs() {
 
   const deleteMemory = {
     name: "DeleteMemory",
-    description:
-      "Delete a memory by id. Use only when the user asks, or when the memory is clearly obsolete or contradicted.",
+    description: "Delete a memory by id.",
     inputSchema: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Memory id to delete." },
+        id: { type: "string" },
       },
       required: ["id"],
     },
