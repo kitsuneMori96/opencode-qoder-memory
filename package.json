@@ -2,7 +2,7 @@
   "name": "opencode-qoder-memory",
   "version": "0.3.0",
   "private": true,
-  "description": "Minimal persistent memory system for OpenCode: MCP server (GetMemory/SearchMemory/SaveMemory/DeleteMemory) + plugin for overview and per-turn recall injection.",
+  "description": "Minimal persistent memory system for OpenCode: MCP server (GetMemory/SearchMemory/SaveMemory/DeleteMemory) + plugin for stable overview injection.",
   "type": "module",
   "exports": {
     ".": "./src/plugin.mjs",

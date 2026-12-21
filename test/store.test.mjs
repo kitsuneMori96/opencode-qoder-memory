@@ -196,12 +196,7 @@ describe("MemoryStore CRUD", () => {
     assert.ok(zh.memories.some((m) => m.title === "中文沟通偏好"));
     const en = await store.searchMemory({ query: "how do database migrations work" });
     assert.ok(en.memories.some((m) => m.title === "Database migration policy"));
-    // titleOnly finds title/keyword matches and ignores content-only hits.
-    const titleHit = await store.searchMemory({ query: "中文沟通", titleOnly: true });
-    assert.ok(titleHit.memories.some((m) => m.title === "中文沟通偏好"));
-    const contentOnly = await store.searchMemory({ query: "用户希望回复用什么语言", titleOnly: true });
-    assert.equal(contentOnly.memories.length, 0);
-    const none = await store.searchMemory({ query: "" }).catch((err) => err);
+    let none = await store.searchMemory({ query: "" }).catch((err) => err);
     assert.ok(none instanceof MemoryError);
   });
 });

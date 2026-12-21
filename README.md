@@ -3,7 +3,7 @@
 给 OpenCode 用的本地持久记忆系统，核心离线可用、零运行时依赖（仅 Node 内置模块）：
 
 - **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `SaveMemory` / `DeleteMemory` 四个工具，并把简短读写原则作为 MCP `instructions` 注入。
-- **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：`context` hook 注入一份紧凑的记忆概览（按 global/project 列标题），并把每轮相关记忆贴在当前 user 消息末尾；不再有自动反思 LLM。
+- **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：`context` hook 只注入一份紧凑、稳定的记忆概览（按 global/project 列标题）；不往 user 消息贴任何动态召回，正文由模型按需调用工具读取；不再有自动反思 LLM。
 - **存储**：SQLite（`node:sqlite`，WAL + FTS5，中文双字切分）为唯一事实源；不自动写 Markdown 镜像，需要时用 CLI `export` 按需导出。
 
 ## 数据模型与工具
@@ -29,7 +29,7 @@ src/
   store.mjs        SQLite schema、CRUD、FTS 检索、v2→v3 自动迁移、scope 解析
   contract.mjs     工具 JSON Schema、instructions、概览/结果/注入渲染
   server.mjs       MCP stdio 服务
-  plugin.mjs       OpenCode V2 插件（概览 + 按轮召回注入）
+  plugin.mjs       OpenCode V2 插件（常驻系统概览注入）
   cli.mjs          本地管理/调试 CLI
 plugin/index.js    OpenCode 插件目录入口
 test/              node:test 测试（store / MCP stdio / plugin）
@@ -68,13 +68,13 @@ test/              node:test 测试（store / MCP stdio / plugin）
 
 - `instructions` 仅一句（87 字符）：告知模型有持久记忆系统及其 global/project 划分，读写方式由工具描述自然表达。
 - 四个工具 schema 合计约 1.24k 字符，参数描述只保留默认值等必要信息。
-- 固定开销合计约 1.32k 字符（测试预算上限 1,400）。
+- 固定开销合计约 1.32k 字符（测试预算上限 1,400）；加上真实记忆库的 `<memory_overview>` 系统块（约 0.7k），对话起始固定注入约 2.0k 字符。
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块**：每次请求推入字节级稳定的 `<memory_overview>` 块（无外层包裹），内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 20 条；不再带项目路径与冗长统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 20 条；不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。模型看到标题后按需调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）读取正文。
+- **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
-- **按轮召回**：每个新用户回合用最新用户消息做标题/关键词限定检索（`titleOnly`，需共享至少 2 个词元，或单个词元覆盖标题 ≥20%，避免正文泛词与单个泛词误召回），最多取 2 条；每条只注入 `### 标题 [id]` + 围绕命中词的片段（截断到 600 字符），不再带 scope/source/keywords 元信息与外层包裹提示。以 `<!-- opencode-memory:recall -->` 标记贴到该回合最后一条 user 消息末尾（只作用于发往模型的临时消息，不写入持久历史）；同一回合复用，不跨回合累加。需要完整正文时模型会调用 `GetMemory`。
 - **压缩后**（`compaction` hook）重置会话注入状态。
 
 ## 存储与迁移
@@ -130,4 +130,4 @@ npm test
 
 - `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
 - `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数。
-- `test/plugin.test.mjs`：系统块字节级稳定、按轮召回贴在 user 消息、弱相关内容不召回、去重、概览刷新、压缩重置。
+- `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置。

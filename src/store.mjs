@@ -17,7 +17,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { analyzeTokens, buildMatchQuery, buildSearchText, oneLine, splitKeywords } from "./text.mjs";
+import { buildMatchQuery, buildSearchText, oneLine, splitKeywords } from "./text.mjs";
 
 export class MemoryError extends Error {
   constructor(message, code = "MEMORY_ERROR") {
@@ -737,31 +737,14 @@ export class MemoryStore {
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 5;
     const match = buildMatchQuery(query);
     if (!match) return { query, memories: [] };
-    const titleOnly = input.titleOnly === true;
-    let rows = this.db
+    const rows = this.db
       .prepare(
         `SELECT m.*, bm25(memories_fts) AS score
          FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
          WHERE memories_fts MATCH ? AND (${this._scopeClause("m")})
          ORDER BY score LIMIT ?`,
       )
-      .all(match, this.projectKey, titleOnly ? limit * 5 : limit);
-    if (titleOnly) {
-      const queryTokens = new Set(analyzeTokens(query));
-      rows = rows
-        .filter((row) => {
-          const titleTokens = new Set(analyzeTokens(row.title));
-          const matchTokens = new Set(analyzeTokens(`${row.title} ${row.keywords}`));
-          let shared = 0;
-          for (const token of queryTokens) {
-            if (matchTokens.has(token)) shared += 1;
-          }
-          // Require more than a single generic shared token, unless it covers
-          // a meaningful share of the title (e.g. "语言" in "回答语言偏好").
-          return shared >= 2 || (shared >= 1 && shared / Math.max(1, titleTokens.size) >= 0.2);
-        })
-        .slice(0, limit);
-    }
+      .all(match, this.projectKey, limit);
     return {
       query,
       memories: rows.map((row) => ({ ...this.rowToMemory(row), score: row.score })),

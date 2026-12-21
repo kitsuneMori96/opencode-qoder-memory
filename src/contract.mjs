@@ -118,20 +118,6 @@ export function renderSearchResult(result) {
   return lines.join("\n");
 }
 
-export function renderInjectedMemory(m, maxChars = 600) {
-  const content = m.content.length > maxChars ? `${m.content.slice(0, maxChars)}…` : m.content;
-  return `### ${m.title} [${m.id}]\n${content}`;
-}
-
-export function buildRecallBlock(memories = [], { maxChars = 600 } = {}) {
-  const parts = ["<recalled_memories>"];
-  for (const m of memories) {
-    parts.push(renderInjectedMemory(m, maxChars), "");
-  }
-  parts.push("</recalled_memories>");
-  return parts.join("\n");
-}
-
 export function buildOverviewBlock(overviewText) {
   return `<memory_overview>\n${overviewText}\n</memory_overview>`;
 }

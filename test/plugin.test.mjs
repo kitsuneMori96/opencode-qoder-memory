@@ -62,7 +62,7 @@ describe("OpenCode plugin: context injection", () => {
     store.close();
   }
 
-  it("keeps the system block stable and attaches per-turn recall to the user message", async () => {
+  it("injects a stable overview into the system prompt and leaves user messages untouched", async () => {
     seed();
     const { ctx, hooks } = createFakeCtx({ directory: projectDir });
     const cleanup = await plugin.setup(ctx);
@@ -72,13 +72,6 @@ describe("OpenCode plugin: context injection", () => {
 
       const userMsg = (id, text) => ({ id, role: "user", content: [{ type: "text", text }] });
       const assistantMsg = (id, text) => ({ id, role: "assistant", content: [{ type: "text", text }] });
-      const recallText = (event) => {
-        const last = event.messages[event.messages.length - 1];
-        return last.content
-          .filter((p) => p.type === "text")
-          .map((p) => p.text)
-          .join("\n");
-      };
 
       const event1 = {
         sessionID: "ses_1",
@@ -88,22 +81,19 @@ describe("OpenCode plugin: context injection", () => {
       await onContext(event1);
       assert.equal(event1.system.length, 1);
       const text1 = event1.system[0].text;
-      assert.match(text1, /<memory_overview>/);
-      assert.doesNotMatch(text1, /opencode_memory server/);
+      assert.match(text1, /^<memory_overview>\n/);
+      assert.match(text1, /<\/memory_overview>$/);
+      assert.match(text1, /Memory overview/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
       assert.match(text1, /Global \(1\):/);
       assert.match(text1, /Project \(1\):/);
-      // Recall is attached to the user message, not to the system prompt.
-      assert.doesNotMatch(text1, /<recalled_memories>/);
-      assert.match(recallText(event1), /<recalled_memories>/);
-      assert.match(recallText(event1), /用户希望所有回复使用简体中文/);
-      // Recall text is truncated and capped at 2 memories.
-      const recalledTitles = recallText(event1).match(/^### /gm) || [];
-      assert.ok(recalledTitles.length <= 2);
+      assert.doesNotMatch(text1, /opencode_memory server/);
+      // Nothing is appended to user messages.
+      assert.equal(event1.messages[0].content.length, 1);
+      assert.equal(event1.messages[0].content[0].text, "以后回答请用中文，简洁一点");
 
-      // Same user message again (e.g. tool-loop step): identical system block
-      // and recall are present so the prompt prefix stays cached.
+      // Same user message again (e.g. tool-loop step): byte-identical system block.
       const event2 = {
         sessionID: "ses_1",
         messages: [userMsg("m1", "以后回答请用中文，简洁一点")],
@@ -112,31 +102,19 @@ describe("OpenCode plugin: context injection", () => {
       await onContext(event2);
       assert.equal(event2.system.length, 1);
       assert.equal(event2.system[0].text, text1);
-      assert.match(recallText(event2), /用户希望所有回复使用简体中文/);
 
-      // A reused message array already carrying our recall part is replaced,
-      // never duplicated.
-      const shared = userMsg("m1", "以后回答请用中文，简洁一点");
-      const event2b = { sessionID: "ses_1", messages: [shared], system: [] };
-      await onContext(event2b);
-      const event2d = { sessionID: "ses_1", messages: [event2b.messages[0]], system: [] };
-      await onContext(event2d);
-      const finalMsg = event2d.messages[0];
-      const partsAfter = finalMsg.content.filter((p) => p.type === "text");
-      assert.equal(partsAfter.length, 2);
-      assert.equal((recallText({ messages: [finalMsg] }).match(/<recalled_memories>/g) || []).length, 1);
-      const reusedSystem = [...event2b.system];
-      const event2c = {
+      // A reused system array is not duplicated.
+      const reusedSystem = [...event2.system];
+      const event2b = {
         sessionID: "ses_1",
         messages: [userMsg("m1", "以后回答请用中文，简洁一点")],
         system: reusedSystem,
       };
-      await onContext(event2c);
-      assert.equal(event2c.system.length, 1);
-      assert.equal(event2c.system[0].text, text1);
+      await onContext(event2b);
+      assert.equal(event2b.system.length, 1);
+      assert.equal(event2b.system[0].text, text1);
 
-      // New user message that matches nothing: system stays byte-identical and
-      // no recall is attached.
+      // New user message: system stays byte-identical and user messages stay clean.
       const event3 = {
         sessionID: "ses_1",
         messages: [
@@ -150,31 +128,7 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(event3.system.length, 1);
       assert.equal(event3.system[0].text, text1);
       assert.equal(event3.messages[2].content.length, 1);
-
-      // A later turn matching the same memory re-injects it.
-      const event3b = {
-        sessionID: "ses_1",
-        messages: [
-          userMsg("m1", "以后回答请用中文，简洁一点"),
-          assistantMsg("m2", "好的。"),
-          userMsg("m4", "回复用户时应该用什么语言和语气？"),
-        ],
-        system: [],
-      };
-      await onContext(event3b);
-      assert.equal(event3b.system.length, 1);
-      assert.equal(event3b.system[0].text, text1);
-      assert.match(recallText(event3b), /用户希望所有回复使用简体中文/);
-
-      // Content-only weak matches are not recalled; no block is attached.
-      const eventIrrelevant = {
-        sessionID: "ses_irrelevant",
-        messages: [userMsg("mi1", "动态返回模型上下文的内容要怎么优化")],
-        system: [],
-      };
-      await onContext(eventIrrelevant);
-      assert.equal(eventIrrelevant.system.length, 1);
-      assert.equal(eventIrrelevant.messages[0].content.length, 1);
+      assert.equal(event3.messages[2].content[0].text, "请帮我看看这个 CSS 对齐问题");
 
       // A brand new session gets the overview again.
       const event4 = {
@@ -209,7 +163,7 @@ describe("OpenCode plugin: context injection", () => {
     }
   });
 
-  it("does not recall for a single generic title token", async () => {
+  it("does not inject content for a single generic title token", async () => {
     const store = new MemoryStore({ home, projectDir, env: process.env });
     store.createMemory({
       title: "opencode-qoder-memory 的注入与缓存策略（v2）",
@@ -242,6 +196,9 @@ describe("OpenCode plugin: context injection", () => {
       await onContext(event);
       assert.equal(event.system.length, 1);
       assert.equal(event.messages[0].content.length, 1);
+      // The overview only lists titles; memory bodies are never auto-injected.
+      assert.doesNotMatch(event.system[0].text, /固定提示词总量要被严格控制/);
+      assert.doesNotMatch(event.system[0].text, /旧内容不应出现在无关对话里/);
     } finally {
       await cleanup();
     }
