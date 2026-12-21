@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { MemoryError, MemoryStore, normalizeProjectKey } from "../src/store.mjs";
-import { analyzeTokens, parseRelativeTime } from "../src/text.mjs";
+import { analyzeTokens } from "../src/text.mjs";
 
 function tempDir(prefix = "ocmem-test-") {
   return mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -18,20 +19,9 @@ describe("text helpers", () => {
     assert.ok(tokens.includes("typescript"));
     assert.ok(tokens.includes("bun"));
   });
-
-  it("parses relative times", () => {
-    const now = 1_000_000_000;
-    assert.equal(parseRelativeTime("30m", now), now - 30 * 60_000);
-    assert.equal(parseRelativeTime("2h", now), now - 2 * 3_600_000);
-    assert.equal(parseRelativeTime("7d", now), now - 7 * 86_400_000);
-    assert.equal(parseRelativeTime("1w", now), now - 7 * 86_400_000);
-    assert.equal(parseRelativeTime("now", now), now);
-    assert.ok(Number.isNaN(parseRelativeTime("soon", now)));
-    assert.equal(parseRelativeTime("", now), null);
-  });
 });
 
-describe("MemoryStore CRUD and protection rules", () => {
+describe("MemoryStore CRUD", () => {
   let home;
   let projectDir;
   let store;
@@ -39,7 +29,7 @@ describe("MemoryStore CRUD and protection rules", () => {
   beforeEach(() => {
     home = tempDir();
     projectDir = tempDir("ocmem-proj-");
-    store = new MemoryStore({ home, projectDir, env: { OPENCODE_MEMORY_FILES: "1" } });
+    store = new MemoryStore({ home, projectDir, env: {} });
   });
 
   afterEach(() => {
@@ -48,207 +38,87 @@ describe("MemoryStore CRUD and protection rules", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  it("routes scope by category and keeps titles unique per scope", () => {
+  it("keeps titles unique per scope and supports global/project scopes", () => {
     const g = store.createMemory({
       title: "回答语言偏好",
       content: "用户希望始终使用中文回答。",
       keywords: "中文, 语言偏好",
-      usage_scenario: ["回答任何问题时"],
-      category: "communication_style",
+      scope: "global",
       source: "user",
     });
-    assert.equal(g.scopeKind, "global");
+    assert.equal(g.scope, "global");
+    assert.equal(g.source, "user");
 
     const p = store.createMemory({
       title: "项目构建命令",
       content: "使用 npm test 运行测试。",
       keywords: "npm, 测试",
-      category: "project_engineering_configuration",
-      source: "auto",
     });
-    assert.equal(p.scopeKind, "project");
+    assert.equal(p.scope, "project");
+    assert.equal(p.source, "auto");
 
     // Same title in another scope is allowed.
-    const p2 = store.createMemory({
-      title: "回答语言偏好",
-      content: "本项目内用中文。",
-      keywords: "中文",
-      category: "project_introduction",
-    });
-    assert.equal(p2.scopeKind, "project");
+    const p2 = store.createMemory({ title: "回答语言偏好", content: "本项目内用中文。", keywords: "中文" });
+    assert.equal(p2.scope, "project");
 
     // Same title in same scope (case-insensitive) is rejected.
     assert.throws(
-      () =>
-        store.createMemory({
-          title: "回答语言偏好",
-          content: "dup",
-          keywords: "中文",
-          category: "user_habit",
-        }),
-      (err) =>
-        err instanceof MemoryError &&
-        /already exists/.test(err.message) &&
-        err.message.includes(g.id),
+      () => store.createMemory({ title: "回答语言偏好", content: "dup", keywords: "中文", scope: "project" }),
+      (err) => err instanceof MemoryError && /already exists/.test(err.message) && err.message.includes(p2.id),
     );
-
-    // Unknown / mode-restricted categories fall back to others with a note.
-    const fallback = store.createMemory({ title: "兜底类目", content: "y", keywords: "z", category: "nope" });
-    assert.equal(fallback.category, "others");
-    assert.match(fallback.message, /using "others"/);
-    const alias = store.createMemory({
-      title: "类目别名",
-      content: "y",
-      keywords: "z",
-      category: "Project Architecture",
-    });
-    assert.equal(alias.category, "project_architecture");
-    assert.match(alias.message, /normalized to "project_architecture"/);
-  });
-
-  it("enforces source/scope/category protection on update and delete", () => {
-    const userMem = store.createMemory({
-      title: "用户偏好",
-      content: "喜欢简洁回答。",
-      keywords: "简洁",
-      category: "communication_style",
-      source: "user",
-    });
-    const autoMem = store.createMemory({
-      title: "自动笔记",
-      content: "自动记录。",
-      keywords: "笔记",
-      category: "project_introduction",
-      source: "auto",
-    });
-
-    // auto cannot modify or delete source=user
+    store.createMemory({ title: "API Design Rules", content: "x", keywords: "api" });
     assert.throws(
-      () => store.updateMemory({ id: userMem.id, source: "auto", content: "changed" }),
-      /user-maintained/,
-    );
-    assert.throws(() => store.deleteMemory({ id: userMem.id, source: "auto" }), /user-maintained/);
-
-    // user can modify user memory; it stays source=user
-    const upd = store.updateMemory({ id: userMem.id, source: "user", content: "喜欢非常简洁的回答。" });
-    assert.equal(upd.source, "user");
-    assert.match(upd.memory.content, /非常简洁/);
-
-    // omitting source on update inherits the existing source (no retry needed)
-    const inherited = store.updateMemory({ id: userMem.id, append: "补充：不喜欢冗长解释。" });
-    assert.equal(inherited.source, "user");
-    assert.match(inherited.memory.content, /非常简洁[\s\S]*不喜欢冗长解释/);
-    // explicit auto is still rejected for user-maintained records
-    assert.throws(
-      () => store.updateMemory({ id: userMem.id, source: "auto", content: "changed" }),
-      /user-maintained/,
+      () => store.createMemory({ title: "api design rules", content: "y", keywords: "api" }),
+      /already exists/,
     );
 
-    // auto can update auto memory, and promoting to user works
-    const upd2 = store.updateMemory({ id: autoMem.id, source: "auto", content: "更新后的笔记。" });
-    assert.equal(upd2.source, "auto");
-    const upd3 = store.updateMemory({ id: autoMem.id, source: "user", content: "用户确认的笔记。" });
-    assert.equal(upd3.source, "user");
-
-    // category immutable
-    const autoMem2 = store.createMemory({
-      title: "自动笔记二",
-      content: "内容",
-      keywords: "内容",
-      category: "project_introduction",
-    });
-    assert.throws(
-      () => store.updateMemory({ id: autoMem2.id, category: "domain_knowledge" }),
-      /immutable/,
-    );
-
-    // scope cannot move in place
-    assert.throws(
-      () => store.updateMemory({ id: autoMem2.id, source: "user", scopeKind: "global" }),
-      /cannot move/,
-    );
-    // same scopeKind is a no-op and accepted
-    const same = store.updateMemory({ id: autoMem2.id, source: "user", scopeKind: "project", title: "自动笔记二改" });
-    assert.equal(same.memory.title, "自动笔记二改");
-
-    // scopeKind on create only with source=user
-    assert.throws(
-      () =>
-        store.createMemory({
-          title: "t",
-          content: "c",
-          keywords: "k",
-          category: "project_introduction",
-          source: "auto",
-          scopeKind: "global",
-        }),
-      /scopeKind can only be set explicitly/,
-    );
-    const explicitGlobal = store.createMemory({
-      title: "全局项目笔记",
-      content: "显式全局。",
-      keywords: "全局",
-      category: "project_introduction",
-      source: "user",
-      scopeKind: "global",
-    });
-    assert.equal(explicitGlobal.scopeKind, "global");
-
-    // delete user memory: omitted source is allowed, explicit auto is not
-    assert.throws(() => store.deleteMemory({ id: userMem.id, source: "auto" }), /user-maintained/);
-    const del = store.deleteMemory({ id: userMem.id });
-    assert.equal(del.success, true);
-    // updating deleted id fails
-    assert.throws(() => store.updateMemory({ id: userMem.id, content: "x" }), /no active long-term memory/);
-
-    // re-creating with same title after delete works
-    const recreated = store.createMemory({
-      title: "用户偏好",
-      content: "新的偏好。",
-      keywords: "简洁",
-      category: "communication_style",
-    });
+    // Re-creating after delete works.
+    store.deleteMemory({ id: p2.id });
+    const recreated = store.createMemory({ title: "回答语言偏好", content: "新的。", keywords: "中文" });
     assert.ok(recreated.id);
   });
 
-  it("auto-normalizes soft limits and reports adjustments", () => {
+  it("updates, normalizes soft limits and deletes", () => {
     const res = store.createMemory({
       title: "长标题".repeat(50),
       content: "正文",
       keywords: "a,b,c,d,e,f",
-      category: "others",
-      usage_scenario: ["1", "2", "3", "4"],
     });
     assert.equal(res.memory.keywords.length, 5);
-    assert.equal(res.memory.usageScenario.length, 3);
     assert.equal(Array.from(res.memory.title).length, 100);
-    assert.ok(res.warnings.length >= 3);
     assert.match(res.message, /adjusted:/);
 
-    // Missing keywords / category are derived rather than rejected.
+    // Missing keywords derive from the title.
     const minimal = store.createMemory({ title: "最小记忆", content: "只给标题和正文。" });
     assert.deepEqual(minimal.memory.keywords, ["最小记忆"]);
-    assert.equal(minimal.category, "others");
-    assert.match(minimal.message, /derived from title/);
+    assert.equal(minimal.memory.scope, "project");
 
-    // Partial update with append; content + append replaces then appends.
-    const appended = store.updateMemory({ id: minimal.id, append: "追加的一段。" });
-    assert.match(appended.memory.content, /只给标题和正文。\n\n追加的一段。/);
-    const both = store.updateMemory({ id: minimal.id, content: "新正文", append: "再加一段" });
-    assert.equal(both.memory.content, "新正文\n\n再加一段");
-    assert.throws(() => store.updateMemory({ id: minimal.id, append: "x".repeat(20001) }), /20000/);
+    // Partial update keeps untouched fields and source unless given.
+    const upd = store.updateMemory({ id: minimal.id, content: "更新后的正文。", keywords: "新关键词" });
+    assert.equal(upd.memory.content, "更新后的正文。");
+    assert.deepEqual(upd.memory.keywords, ["新关键词"]);
+    assert.equal(upd.memory.title, "最小记忆");
 
-    // Hard errors remain for missing title/content/source and oversized titles list.
+    const promoted = store.updateMemory({ id: minimal.id, source: "user" });
+    assert.equal(promoted.source, "user");
+    assert.equal(promoted.memory.content, "更新后的正文。");
+
+    // Scope cannot move in place; same scope is a no-op.
+    assert.throws(() => store.updateMemory({ id: minimal.id, scope: "global" }), /cannot be changed/);
+    const same = store.updateMemory({ id: minimal.id, scope: "project", title: "最小记忆改" });
+    assert.equal(same.memory.title, "最小记忆改");
+
+    // Hard errors.
     assert.throws(() => store.createMemory({ title: "", content: "c" }), /title is required/);
     assert.throws(() => store.createMemory({ title: "t", content: "" }), /content is required/);
-    assert.throws(
-      () => store.createMemory({ title: "t", content: "c", keywords: "a", category: "others", source: "bot" }),
-      /source must be/,
-    );
-    assert.throws(
-      () => store.getMemoriesByTitles(["a", "b", "c", "d", "e", "f"]),
-      /at most 5/,
-    );
+    assert.throws(() => store.createMemory({ title: "t2", content: "c", source: "bot" }), /source must be/);
+    assert.throws(() => store.createMemory({ title: "t3", content: "c", scope: "world" }), /scope must be/);
+    assert.throws(() => store.getMemoriesByTitles(["a", "b", "c", "d", "e", "f"]), /at most 5/);
+    assert.throws(() => store.updateMemory({ id: "mem_nope", content: "x" }), /no memory/);
+
+    const del = store.deleteMemory({ id: minimal.id });
+    assert.equal(del.success, true);
+    assert.throws(() => store.updateMemory({ id: minimal.id, content: "x" }), /no memory/);
   });
 
   it("gets memories by exact title (case-insensitive) and reports misses", () => {
@@ -256,258 +126,170 @@ describe("MemoryStore CRUD and protection rules", () => {
       title: "API Design Rules",
       content: "Always version APIs.",
       keywords: "api, versioning",
-      category: "development_architecture_specification",
     });
     const res = store.getMemoriesByTitles(["api design rules", "不存在"]);
-    assert.equal(res.longTerm.length, 1);
-    assert.equal(res.longTerm[0].id, a.id);
+    assert.equal(res.memories.length, 1);
+    assert.equal(res.memories[0].id, a.id);
     assert.deepEqual(res.missing, ["不存在"]);
-    assert.equal(store.getMemoryRow(a.id).access_count, 1);
   });
 
-  it("creates, searches and deletes short-term memories", () => {
-    const st = store.createShortTerm({
-      sessionId: "ses_1",
-      title: "修复登录超时",
-      digest: "定位到会话过期时间配置错误并修复。",
-      content: "详细内容：修改了 session.ttl。",
-      keywords: "登录, 超时",
-    });
-    assert.equal(st.success, true);
-    // auto delete is rejected
-    assert.throws(() => store.deleteMemory({ id: st.id, source: "auto" }), /source="user"/);
-    // update is rejected (treated as long-term lookup miss)
-    assert.throws(() => store.updateMemory({ id: st.id, content: "x" }), /no active long-term memory/);
-    // user delete works, and omitting source also works for explicit delete
-    const del = store.deleteMemory({ id: st.id });
-    assert.equal(del.success, true);
-  });
-});
-
-describe("MemoryStore search and mirror", () => {
-  let home;
-  let projectDir;
-  let store;
-
-  beforeEach(() => {
-    home = tempDir();
-    projectDir = tempDir("ocmem-proj-");
-    store = new MemoryStore({ home, projectDir, env: { OPENCODE_MEMORY_FILES: "1" } });
-  });
-
-  afterEach(() => {
-    store.close();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(projectDir, { recursive: true, force: true });
-  });
-
-  it("finds Chinese and English memories through FTS5", async () => {
-    const zh = store.createMemory({
-      title: "中文沟通偏好",
-      content: "用户要求所有回复使用简体中文，并且保持简洁。",
-      keywords: "中文, 简洁",
-      usage_scenario: ["回复用户时"],
-      category: "communication_style",
-    });
-    const en = store.createMemory({
-      title: "Database migration policy",
-      content: "All schema changes must ship with a rollback script and run through the migration runner.",
-      keywords: "database, migration",
-      category: "behavior_specification",
-    });
-    const other = store.createMemory({
-      title: "周末习惯",
-      content: "用户通常周末去爬山。",
-      keywords: "爬山, 周末",
-      category: "user_habit",
-    });
-
-    const r1 = await store.searchMemory({ query: "回复用户应该用什么语言？" });
-    assert.equal(r1.longTerm[0].memory.id, zh.id);
-    const r2 = await store.searchMemory({ query: "how should database schema migrations be handled?" });
-    assert.equal(r2.longTerm[0].memory.id, en.id);
-    const r3 = await store.searchMemory({ query: "周末 爬山" });
-    assert.equal(r3.longTerm[0].memory.id, other.id);
-    assert.ok(r3.recommended.length >= 0);
-
-    // Keyword boost does not crash with unknown keywords.
-    const r4 = await store.searchMemory({ query: "language", keywords: "中文, 简洁" });
-    assert.ok(Array.isArray(r4.longTerm));
-
-    // No match -> empty, no throw.
-    const r5 = await store.searchMemory({ query: "quantum entanglement photonics" });
-    assert.equal(r5.longTerm.length, 0);
-  });
-
-  it("filters short-term memories by since/until", async () => {
-    const now = Date.now();
-    store.createShortTerm({
-      title: "旧任务 部署脚本",
-      digest: "部署脚本调整",
-      content: "旧的部署脚本修改记录",
-      eventTime: new Date(now - 3 * 86_400_000).toISOString(),
-    });
-    store.createShortTerm({
-      title: "新任务 部署脚本",
-      digest: "部署脚本修复",
-      content: "刚刚修复了部署脚本",
-      eventTime: new Date(now - 5 * 60_000).toISOString(),
-    });
-    const recent = await store.searchMemory({ query: "部署脚本", since: "1h" });
-    assert.equal(recent.shortTerm.length, 1);
-    assert.match(recent.shortTerm[0].title, /^新任务/);
-    const between = await store.searchMemory({ query: "部署脚本", since: "7d", until: "1d" });
-    assert.equal(between.shortTerm.length, 1);
-    assert.match(between.shortTerm[0].title, /^旧任务/);
-    await assert.rejects(store.searchMemory({ query: "x", since: "yesterday" }), /invalid since/);
-    await assert.rejects(store.searchMemory({ query: "  " }), /query is required/);
-  });
-
-  it("builds overview and writes Markdown mirror + MEMORY.md index", () => {
-    store.createMemory({
-      title: "回答语言偏好",
-      content: "用中文回答。",
-      keywords: "中文",
-      usage_scenario: ["回答问题时"],
-      category: "communication_style",
-      source: "user",
-    });
-    store.createMemory({
-      title: "项目使用 ESM",
-      content: "所有源码为 ESM 模块。",
-      keywords: "ESM, 模块",
-      category: "project_tech_stack",
-    });
-
-    const ov = store.getOverview();
-    assert.equal(ov.total, 2);
-    assert.equal(ov.scopeCounts.global, 1);
-    assert.equal(ov.scopeCounts.project, 1);
-
-    const globalDir = path.join(home, "files", "global");
-    const index = readFileSync(path.join(globalDir, "MEMORY.md"), "utf8");
-    assert.match(index, /回答语言偏好/);
-    assert.match(index, /回答问题时/);
-
-    const globalFiles = readdirSync(globalDir).filter((f) => f.endsWith(".md") && f !== "MEMORY.md");
-    assert.equal(globalFiles.length, 1);
-    const md = readFileSync(path.join(globalDir, globalFiles[0]), "utf8");
-    assert.match(md, /category: "communication_style"/);
-    assert.match(md, /source: "user"/);
-    assert.match(md, /用中文回答。/);
-
-    const projectsRoot = path.join(home, "files", "projects");
-    const projDirs = readdirSync(projectsRoot);
-    assert.equal(projDirs.length, 1);
-    const projIndex = readFileSync(path.join(projectsRoot, projDirs[0], "MEMORY.md"), "utf8");
-    assert.match(projIndex, /项目使用 ESM/);
-
-    // Deleting removes the markdown file and updates index.
-    const row = store.db.prepare("SELECT id FROM memories WHERE title = ?").get("项目使用 ESM");
-    store.deleteMemory({ id: row.id, source: "auto" });
-    const projIndexAfter = readFileSync(path.join(projectsRoot, projDirs[0], "MEMORY.md"), "utf8");
-    assert.doesNotMatch(projIndexAfter, /项目使用 ESM/);
-    const projFilesAfter = readdirSync(path.join(projectsRoot, projDirs[0])).filter(
-      (f) => f.endsWith(".md") && f !== "MEMORY.md",
-    );
-    assert.equal(projFilesAfter.length, 0);
-    assert.ok(existsSync(path.join(globalDir, "MEMORY.md")));
-  });
-
-  it("normalizes project keys", () => {
-    const key = normalizeProjectKey(projectDir);
-    assert.ok(!key.includes("\\"));
-    assert.ok(!key.endsWith("/"));
-    // Different spellings of the same directory resolve to one scope key.
-    assert.equal(normalizeProjectKey(path.join(projectDir, ".", "sub", "..")), key);
-    assert.equal(normalizeProjectKey(projectDir.toUpperCase()), key);
-  });
-
-  it("shares project scope across processes through OpenCode project.id mapping", () => {
-    const dirA = tempDir("ocmem-map-a-");
-    const dirB = tempDir("ocmem-map-b-");
+  it("isolates project scopes and builds a compact overview", () => {
+    store.createMemory({ title: "全局偏好", content: "用户偏好简洁。", scope: "global" });
+    store.createMemory({ title: "本项目笔记", content: "本项目内容。" });
+    const other = tempDir("ocmem-other-");
     try {
-      // Plugin opens the store first with OpenCode's project.id.
-      const pluginStore = new MemoryStore({
-        home,
-        projectDir: dirA,
-        projectId: "prj_abc123",
-        env: { OPENCODE_MEMORY_FILES: "0" },
-      });
-      assert.equal(pluginStore.projectKey, "id:prj_abc123");
-      pluginStore.createMemory({
-        title: "项目使用 Bun",
-        content: "这个项目用 Bun 运行测试。",
-        keywords: "Bun, 测试",
-        category: "project_tech_stack",
-      });
-
-      // MCP server started later (only knows cwd) resolves the same scope.
-      const mcpStore = new MemoryStore({ home, projectDir: dirA, env: { OPENCODE_MEMORY_FILES: "0" } });
-      assert.equal(mcpStore.projectKey, "id:prj_abc123");
-      assert.equal(mcpStore.getOverview().total, 1);
-
-      // A server that opened before the plugin registered can refresh lazily.
-      const early = new MemoryStore({ home, projectDir: dirB, env: { OPENCODE_MEMORY_FILES: "0" } });
-      const before = early.projectKey;
-      assert.notEqual(before, "id:prj_abc123");
-      const pluginB = new MemoryStore({
-        home,
-        projectDir: dirB,
-        projectId: "prj_abc123",
-        env: { OPENCODE_MEMORY_FILES: "0" },
-      });
-      pluginB.close();
-      assert.equal(early.refreshProjectIdentity(), true);
-      assert.equal(early.projectKey, "id:prj_abc123");
-      assert.equal(early.getOverview().total, 1);
-      early.close();
-      mcpStore.close();
-      pluginStore.close();
+      const otherStore = new MemoryStore({ home, projectDir: other, env: {} });
+      try {
+        otherStore.createMemory({ title: "其他项目笔记", content: "别处。" });
+        const found = otherStore.getMemoriesByTitles(["本项目笔记"]);
+        assert.equal(found.memories.length, 0);
+        const ov = store.getOverview();
+        assert.equal(ov.total, 2);
+        assert.deepEqual(ov.global.map((m) => m.title), ["全局偏好"]);
+        assert.deepEqual(ov.project.map((m) => m.title), ["本项目笔记"]);
+        assert.equal(ov.truncated, false);
+        // Cannot modify memory from another project.
+        const otherRow = otherStore.db.prepare("SELECT id FROM memories WHERE scope = 'project'").get();
+        assert.throws(() => store.deleteMemory({ id: otherRow.id }), /another workspace scope/);
+      } finally {
+        otherStore.close();
+      }
     } finally {
-      rmSync(dirA, { recursive: true, force: true });
-      rmSync(dirB, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
     }
   });
 
-  it("falls back to git root + origin remote for project scope", () => {
-    const repoA = tempDir("ocmem-git-a-");
-    const repoB = tempDir("ocmem-git-b-");
+  it("truncates the overview to the configured limit", () => {
+    const limitedHome = tempDir("ocmem-limit-");
+    const limited = new MemoryStore({
+      home: limitedHome,
+      projectDir: path.join(limitedHome, "proj"),
+      env: { OPENCODE_MEMORY_OVERVIEW_LIMIT: "2" },
+    });
     try {
-      const writeRepo = (root, remote) => {
-        mkdirSync(path.join(root, ".git"), { recursive: true });
-        mkdirSync(path.join(root, "src", "deep"), { recursive: true });
-        writeFileSync(
-          path.join(root, ".git", "config"),
-          `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
-        );
-      };
-      writeRepo(repoA, "git@github.com:Example/Shared.git");
-      writeRepo(repoB, "https://github.com/example/shared");
-      const a = new MemoryStore({
-        home,
-        projectDir: path.join(repoA, "src", "deep"),
-        env: { OPENCODE_MEMORY_FILES: "0" },
-      });
-      const b = new MemoryStore({ home, projectDir: repoB, env: { OPENCODE_MEMORY_FILES: "0" } });
-      try {
-        assert.match(a.projectKey, /^git:[0-9a-f]{16}$/);
-        // scp-style and https remotes of the same repo normalize identically.
-        assert.equal(a.projectKey, b.projectKey);
-        a.createMemory({
-          title: "仓库约定",
-          content: "提交信息使用中文 conventional commits。",
-          keywords: "提交, 约定",
-          category: "project_engineering_configuration",
-        });
-        assert.equal(b.getOverview().total, 1);
-      } finally {
-        a.close();
-        b.close();
+      for (let i = 0; i < 3; i += 1) {
+        limited.createMemory({ title: `记忆${i}`, content: `内容${i}`, scope: "global" });
       }
+      const ov = limited.getOverview();
+      assert.equal(ov.total, 3);
+      assert.equal(ov.global.length, 2);
+      assert.equal(ov.truncated, true);
     } finally {
-      rmSync(repoA, { recursive: true, force: true });
-      rmSync(repoB, { recursive: true, force: true });
+      limited.close();
+      rmSync(limitedHome, { recursive: true, force: true });
+    }
+  });
+
+  it("searches Chinese and English memories through FTS5", async () => {
+    store.createMemory({
+      title: "中文沟通偏好",
+      content: "用户要求所有回复使用简体中文，并且保持简洁。",
+      keywords: "中文, 简洁",
+      scope: "global",
+    });
+    store.createMemory({
+      title: "Database migration policy",
+      content: "All schema changes must ship with a rollback script and run through the migration runner.",
+      keywords: "database, migration",
+    });
+    const zh = await store.searchMemory({ query: "用户希望回复用什么语言" });
+    assert.ok(zh.memories.some((m) => m.title === "中文沟通偏好"));
+    const en = await store.searchMemory({ query: "how do database migrations work" });
+    assert.ok(en.memories.some((m) => m.title === "Database migration policy"));
+    const none = await store.searchMemory({ query: "" }).catch((err) => err);
+    assert.ok(none instanceof MemoryError);
+  });
+});
+
+describe("v2 to v3 migration", () => {
+  it("backs up the old DB, keeps active core fields, and drops legacy structures", () => {
+    const home = tempDir("ocmem-mig-");
+    const projectDir = tempDir("ocmem-mig-proj-");
+    const dbPath = path.join(home, "memory.db");
+    const projectKey = normalizeProjectKey(projectDir);
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY,
+        scope_kind TEXT NOT NULL,
+        scope_key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        keywords TEXT NOT NULL DEFAULT '',
+        usage_scenario TEXT NOT NULL DEFAULT '[]',
+        category TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'auto',
+        status TEXT NOT NULL DEFAULT 'active',
+        search_text TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_accessed_at TEXT,
+        access_count INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE short_term_memories (id TEXT PRIMARY KEY, title TEXT);
+      CREATE TABLE memory_vectors (memory_id TEXT PRIMARY KEY, dim INTEGER);
+      CREATE TABLE session_reflections (session_id TEXT PRIMARY KEY);
+      CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO memories (id, scope_kind, scope_key, title, content, keywords, usage_scenario, category, source, status, search_text, created_at, updated_at)
+      VALUES
+        ('mem_old1', 'global', '', '旧全局偏好', '用户喜欢简洁回答。', '简洁, 偏好', '["回答时"]', 'communication_style', 'user', 'active', 'old', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+        ('mem_old2', 'project', '${projectKey}', '旧项目约定', '项目使用 npm test。', 'npm, 测试', '[]', 'project_architecture', 'auto', 'active', 'old', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'),
+        ('mem_old3', 'project', '${projectKey}', '已停用', '不应迁移。', 'x', '[]', 'others', 'auto', 'inactive', 'old', '2026-01-01T00:00:00.000Z', '2026-01-03T00:00:00.000Z');
+      INSERT INTO short_term_memories VALUES ('st_1', '旧短期');
+    `);
+    old.close();
+    mkdirSync(path.join(home, "files", "global"), { recursive: true });
+    writeFileSync(path.join(home, "files", "global", "old.md"), "# old", "utf8");
+
+    const store = new MemoryStore({ home, projectDir, env: {} });
+    try {
+      assert.equal(store.migratedFromV2, true);
+      assert.ok(store.backupPath && existsSync(store.backupPath));
+      const backup = new DatabaseSync(store.backupPath, { readOnly: true });
+      const backupCols = backup.prepare("PRAGMA table_info(memories)").all().map((r) => r.name);
+      assert.ok(backupCols.includes("category"));
+      assert.equal(backup.prepare("SELECT COUNT(*) AS c FROM memories").get().c, 3);
+      backup.close();
+
+      // Legacy mirror moved aside.
+      assert.equal(existsSync(path.join(home, "files")), false);
+      assert.ok(readdirSync(home).some((name) => name.startsWith("files.bak-v2-")));
+
+      // Legacy tables and columns are gone.
+      for (const name of ["short_term_memories", "memory_vectors", "session_reflections"]) {
+        assert.equal(store._hasTable(name), false, `${name} should be dropped`);
+      }
+      const cols = store.db.prepare("PRAGMA table_info(memories)").all().map((r) => r.name);
+      assert.equal(cols.includes("category"), false);
+      assert.equal(cols.includes("usage_scenario"), false);
+      assert.equal(cols.includes("status"), false);
+
+      const rows = store.listMemories();
+      assert.equal(rows.length, 2);
+      const g = rows.find((m) => m.id === "mem_old1");
+      assert.equal(g.scope, "global");
+      assert.equal(g.source, "user");
+      assert.deepEqual(g.keywords, ["简洁", "偏好"]);
+      const p = rows.find((m) => m.id === "mem_old2");
+      assert.equal(p.scope, "project");
+      assert.equal(p.scopeKey, store.projectKey);
+      assert.equal(p.title, "旧项目约定");
+
+      return store
+        .searchMemory({ query: "用户喜欢什么回答风格" })
+        .then((res) => {
+          assert.ok(res.memories.some((m) => m.id === "mem_old1"));
+        })
+        .finally(() => {
+          store.close();
+          rmSync(home, { recursive: true, force: true });
+          rmSync(projectDir, { recursive: true, force: true });
+        });
+    } catch (err) {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+      throw err;
     }
   });
 });

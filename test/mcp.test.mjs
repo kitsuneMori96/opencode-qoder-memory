@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 
 import { buildInstructions, buildToolDefs } from "../src/contract.mjs";
-import { executeTool, inferUpdateAction } from "../src/server.mjs";
+import { executeTool } from "../src/server.mjs";
 import { MemoryStore } from "../src/store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -76,7 +76,6 @@ describe("MCP stdio server end-to-end", () => {
     srv = startServer({
       OPENCODE_MEMORY_HOME: home,
       OPENCODE_MEMORY_PROJECT: projectDir,
-      OPENCODE_MEMORY_MODE: "coding",
       OPENCODE_MEMORY_DEBUG: "",
     });
   });
@@ -97,46 +96,47 @@ describe("MCP stdio server end-to-end", () => {
     assert.equal(res.result.protocolVersion, "2025-06-18");
     assert.equal(res.result.serverInfo.name, "opencode-memory");
     assert.equal(res.result.capabilities.tools.listChanged, false);
-    assert.match(res.result.instructions, /UpdateMemory/);
-    assert.match(res.result.instructions, /SearchMemory/);
-    // Overview is owned by the plugin (fresh per session); MCP instructions
-    // must not embed a snapshot that goes stale and duplicates it.
+    assert.match(res.result.instructions, /SaveMemory/);
+    assert.match(res.result.instructions, /DeleteMemory/);
     assert.doesNotMatch(res.result.instructions, /<memory_overview>/);
     srv.notify("notifications/initialized", {});
     const pong = await srv.request("ping", {});
     assert.deepEqual(pong.result, {});
   });
 
-  it("lists the three memory tools with schemas", async () => {
+  it("lists the four memory tools with simple schemas", async () => {
     const res = await srv.request("tools/list", {});
     const names = res.result.tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ["GetMemory", "SearchMemory", "UpdateMemory"]);
-    const update = res.result.tools.find((t) => t.name === "UpdateMemory");
-    assert.deepEqual(update.inputSchema.properties.action.enum, ["create", "update", "delete"]);
-    assert.equal(update.inputSchema.required, undefined);
-    assert.ok(Array.isArray(update.inputSchema.anyOf) && update.inputSchema.anyOf.length === 3);
-    assert.ok(update.inputSchema.properties.category.enum.includes("communication_style"));
-    assert.ok(update.inputSchema.properties.category.enum.includes("project_architecture"));
-    assert.ok(update.inputSchema.properties.append);
-    assert.match(update.description, /action can be omitted/);
+    assert.deepEqual(names, ["DeleteMemory", "GetMemory", "SaveMemory", "SearchMemory"]);
+    const save = res.result.tools.find((t) => t.name === "SaveMemory");
+    assert.equal(save.inputSchema.properties.action, undefined);
+    assert.equal(save.inputSchema.properties.category, undefined);
+    assert.equal(save.inputSchema.properties.append, undefined);
+    assert.equal(save.inputSchema.properties.usage_scenario, undefined);
+    assert.deepEqual(save.inputSchema.properties.scope.enum, ["global", "project"]);
+    assert.deepEqual(save.inputSchema.properties.source.enum, ["user", "auto"]);
+    assert.equal(save.inputSchema.anyOf.length, 2);
+    const del = res.result.tools.find((t) => t.name === "DeleteMemory");
+    assert.deepEqual(del.inputSchema.required, ["id"]);
+    assert.deepEqual(Object.keys(del.inputSchema.properties), ["id"]);
+    const search = res.result.tools.find((t) => t.name === "SearchMemory");
+    assert.deepEqual(Object.keys(search.inputSchema.properties), ["query"]);
   });
 
-  it("creates, searches, fetches and deletes through tools/call", async () => {
+  it("creates, searches, fetches, updates and deletes through tools/call", async () => {
     const create = await srv.request("tools/call", {
-      name: "UpdateMemory",
+      name: "SaveMemory",
       arguments: {
-        action: "create",
         title: "项目的记忆系统方案",
-        content: "记忆存于本地 SQLite，Markdown 镜像位于 files 目录。",
-        keywords: "SQLite, Markdown, 记忆系统",
-        usage_scenario: ["讨论记忆存储架构时"],
-        category: "project_architecture",
+        content: "记忆存于本地 SQLite，FTS5 做全文检索。",
+        keywords: "SQLite, FTS5, 记忆系统",
+        scope: "project",
         source: "user",
       },
     });
     assert.equal(create.result.isError, undefined);
     const createText = create.result.content[0].text;
-    assert.match(createText, /created long-term memory id=mem_/);
+    assert.match(createText, /created memory id=mem_/);
     const id = /id=(mem_[0-9a-f]+)/.exec(createText)[1];
 
     const search = await srv.request("tools/call", {
@@ -148,14 +148,13 @@ describe("MCP stdio server end-to-end", () => {
     assert.match(st, /项目的记忆系统方案/);
     assert.match(st, /SQLite/);
 
-    // Create return should not include content in list, but search does.
     const get = await srv.request("tools/call", {
       name: "GetMemory",
       arguments: { titles: ["项目的记忆系统方案"] },
     });
     const gt = get.result.content[0].text;
     assert.match(gt, new RegExp(`id: ${id}`));
-    assert.match(gt, /Markdown 镜像位于 files 目录/);
+    assert.match(gt, /FTS5 做全文检索/);
 
     const miss = await srv.request("tools/call", {
       name: "GetMemory",
@@ -164,113 +163,38 @@ describe("MCP stdio server end-to-end", () => {
     assert.equal(miss.result.isError, undefined);
     assert.match(miss.result.content[0].text, /<error>No memory found/);
 
-    // Duplicate title -> isError with guidance.
+    // Duplicate title -> isError with guidance to update by id.
     const dup = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: {
-        action: "create",
-        title: "项目的记忆系统方案",
-        content: "dup",
-        keywords: "x",
-        category: "project_architecture",
-      },
+      name: "SaveMemory",
+      arguments: { title: "项目的记忆系统方案", content: "dup", keywords: "x" },
     });
     assert.equal(dup.result.isError, true);
     assert.match(dup.result.content[0].text, /already exists/);
 
-    // auto cannot update user memory.
-    const blocked = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { action: "update", id, source: "auto", content: "hack" },
-    });
-    assert.equal(blocked.result.isError, true);
-    assert.match(blocked.result.content[0].text, /user-maintained/);
-
-    // update with user source works, category is rejected.
+    // Update by id without repeating title/keywords.
     const upd = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { action: "update", id, source: "user", content: "更新：SQLite WAL + FTS5。" },
+      name: "SaveMemory",
+      arguments: { id, content: "更新：SQLite WAL + FTS5。", source: "user" },
     });
     assert.equal(upd.result.isError, undefined);
-    assert.match(upd.result.content[0].text, /updated long-term memory/);
-
-    const badCat = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { action: "update", id, source: "user", category: "others" },
-    });
-    assert.equal(badCat.result.isError, true);
-    assert.match(badCat.result.content[0].text, /immutable/);
-
-    // delete
-    const del = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { action: "delete", id, source: "user" },
-    });
-    assert.equal(del.result.isError, undefined);
-    assert.match(del.result.content[0].text, /deleted long-term memory/);
-  });
-
-  it("infers action, normalizes soft limits and supports append + inherited source", async () => {
-    // No action, no keywords, no category -> inferred create, minimal required fields.
-    const create = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: {
-        title: "推断动作与追加测试",
-        content: "第一段。",
-        source: "user",
-      },
-    });
-    assert.equal(create.result.isError, undefined);
-    const createText = create.result.content[0].text;
-    assert.match(createText, /created long-term memory id=mem_/);
-    assert.match(createText, /derived from title/);
-    const id = /id=(mem_[0-9a-f]+)/.exec(createText)[1];
-
-    // No action, id + append -> inferred update; omitted source keeps user source.
-    const append = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { id, append: "第二段追加。" },
-    });
-    assert.equal(append.result.isError, undefined);
-    const appendText = append.result.content[0].text;
-    assert.match(appendText, /updated long-term memory/);
-    assert.match(appendText, /source: user/);
-
-    const get = await srv.request("tools/call", {
+    assert.match(upd.result.content[0].text, /updated memory/);
+    const get2 = await srv.request("tools/call", {
       name: "GetMemory",
-      arguments: { titles: ["推断动作与追加测试"] },
+      arguments: { titles: ["项目的记忆系统方案"] },
     });
-    assert.match(get.result.content[0].text, /第一段。\n\n第二段追加。/);
+    assert.match(get2.result.content[0].text, /SQLite WAL \+ FTS5/);
 
-    // Oversized keywords are trimmed and reported instead of rejected.
-    const soft = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { id, keywords: "a,b,c,d,e,f", append: "第三段。" },
-    });
-    assert.equal(soft.result.isError, undefined);
-    assert.match(soft.result.content[0].text, /keywords truncated to 5/);
-
-    // A bare id without action is not silently treated as delete.
-    const ambiguous = await srv.request("tools/call", {
-      name: "UpdateMemory",
+    const del = await srv.request("tools/call", {
+      name: "DeleteMemory",
       arguments: { id },
     });
-    assert.equal(ambiguous.result.isError, true);
-    assert.match(ambiguous.result.content[0].text, /cannot infer action/);
-
-    // Explicit delete with omitted source works on user-maintained memory.
-    const del = await srv.request("tools/call", {
-      name: "UpdateMemory",
-      arguments: { action: "delete", id },
-    });
     assert.equal(del.result.isError, undefined);
-    assert.match(del.result.content[0].text, /deleted long-term memory/);
+    assert.match(del.result.content[0].text, /deleted memory/);
   });
 
-  it("returns JSON-RPC errors for unknown methods and bad JSON", async () => {
+  it("returns JSON-RPC errors for unknown methods and bad requests", async () => {
     const res = await srv.request("does/not/exist", {});
     assert.equal(res.error.code, -32601);
-    // tools/call timeouts / unknown tool -> isError result
     const bad = await srv.request("tools/call", { name: "Nope", arguments: {} });
     assert.equal(bad.result.isError, true);
   });
@@ -278,28 +202,29 @@ describe("MCP stdio server end-to-end", () => {
 
 describe("fixed prompt budget", () => {
   it("keeps instructions + tool schemas compact", () => {
-    const instructions = buildInstructions({ mode: "coding" });
-    const tools = buildToolDefs("coding").map((t) => JSON.stringify(t)).join("");
+    const instructions = buildInstructions();
+    const tools = buildToolDefs().map((t) => JSON.stringify(t)).join("");
     const total = instructions.length + tools.length;
-    assert.ok(total < 6500, `fixed memory prompt grew to ${total} chars`);
+    assert.ok(total < 4500, `fixed memory prompt grew to ${total} chars`);
   });
 });
 
 describe("executeTool in-process", () => {
   it("returns error text for invalid arguments", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-home-"));
-    const store = new MemoryStore({ home, projectDir: home, env: { OPENCODE_MEMORY_FILES: "0" } });
+    const store = new MemoryStore({ home, projectDir: home, env: {} });
     try {
       const bad = await executeTool(store, "SearchMemory", { query: "" });
       assert.equal(bad.isError, true);
       assert.match(bad.content[0].text, /query is required/);
       const badTitles = await executeTool(store, "GetMemory", { titles: "x" });
       assert.equal(badTitles.isError, true);
-
-      assert.equal(inferUpdateAction({ title: "t", content: "c" }), "create");
-      assert.equal(inferUpdateAction({ id: "mem_x", append: "more" }), "update");
-      assert.equal(inferUpdateAction({ id: "mem_x", action: "delete" }), "delete");
-      assert.throws(() => inferUpdateAction({ id: "mem_x" }), /cannot infer action/);
+      const badSave = await executeTool(store, "SaveMemory", { title: "only title" });
+      assert.equal(badSave.isError, true);
+      assert.match(badSave.content[0].text, /content is required/);
+      const badDel = await executeTool(store, "DeleteMemory", {});
+      assert.equal(badDel.isError, true);
+      assert.match(badDel.content[0].text, /id is required/);
     } finally {
       store.close();
       rmSync(home, { recursive: true, force: true });

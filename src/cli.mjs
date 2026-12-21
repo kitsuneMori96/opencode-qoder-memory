@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Small management / debugging CLI for opencode-qoder-memory.
-// Usage: node src/cli.mjs <command> [args] [--project <dir>] [--mode coding]
+// Usage: node src/cli.mjs <command> [args] [--project <dir>]
 
-import { existsSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -38,25 +38,70 @@ function usage() {
   console.log(`opencode-memory CLI
 
 Commands:
-  stats                         Show storage locations and counts
-  overview                      Show the memory overview (as injected into the prompt)
-  instructions                  Show the full MCP instructions text
-  list                          List active memories (title, id, scope, category, source)
-  search <query>                Search memories
-  get <title> [title...]        Fetch memories by exact title
-  add <title> <content> --category <code> [--keywords "a, b"] [--source user|auto]
-  delete <id> [--source user|auto]
-  short                         List recent short-term task summaries
-  reindex                       Rebuild Markdown mirror indexes (and FTS if needed)
+  stats                              Show storage locations and counts
+  overview                           Show the memory overview (as injected into the prompt)
+  instructions                       Show the MCP instructions text
+  list                               List memories (id, scope, source, title)
+  search <query>                     Search memories
+  get <title> [title...]             Fetch memories by exact title
+  add <title> <content> [options]    Add a memory (--keywords "a, b" --scope global|project --source user|auto)
+  delete <id>                        Delete a memory
+  export [--out <dir>]               Export memories to Markdown files (on demand)
+  reindex                            Rebuild the FTS index
+  path                               Print the memory home directory
 
 Global flags:
-  --project <dir>               Project directory for the project scope (default: cwd / OPENCODE_MEMORY_PROJECT)
-  --mode <coding|general|assistant>
-  --home <dir>                  Memory home (default: ~/.local/share/opencode/memory)
+  --project <dir>   Project directory for the project scope (default: cwd / OPENCODE_MEMORY_PROJECT)
+  --home <dir>      Memory home (default: ~/.local/share/opencode/memory)
 
-Environment: OPENCODE_MEMORY_HOME, OPENCODE_MEMORY_PROJECT, OPENCODE_MEMORY_MODE,
-OPENCODE_MEMORY_FILES, OPENCODE_MEMORY_DEBUG, OPENCODE_MEMORY_EMBEDDING_*.
+Environment: OPENCODE_MEMORY_HOME, OPENCODE_MEMORY_PROJECT, OPENCODE_MEMORY_PROJECT_KEY,
+OPENCODE_MEMORY_OVERVIEW_LIMIT, OPENCODE_MEMORY_DEBUG.
 `);
+}
+
+function safeFileName(title, id) {
+  const base = String(title)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  return `${base || "memory"}-${String(id).slice(-6)}.md`;
+}
+
+function exportMarkdown(store, outDir) {
+  const dir = path.resolve(outDir || path.join(store.home, "export"));
+  mkdirSync(dir, { recursive: true });
+  const memories = store.listMemories();
+  const index = ["# Memory export", ""];
+  for (const scope of ["global", "project"]) {
+    const items = memories.filter((m) => m.scope === scope);
+    index.push(`## ${scope} (${items.length})`, "");
+    if (items.length === 0) index.push("- (none)", "");
+    for (const m of items) {
+      const scopeDir = path.join(dir, scope);
+      mkdirSync(scopeDir, { recursive: true });
+      const file = path.join(scopeDir, safeFileName(m.title, m.id));
+      const md = [
+        "---",
+        `id: ${m.id}`,
+        `scope: ${m.scope}`,
+        `source: ${m.source}`,
+        `keywords: ${m.keywords.join(", ")}`,
+        `updated: ${m.updatedAt}`,
+        "---",
+        "",
+        `# ${m.title}`,
+        "",
+        m.content,
+        "",
+      ].join("\n");
+      writeFileSync(file, md, "utf8");
+      index.push(`- ${m.title} (${m.id}) -> ${scope}/${path.basename(file)}`);
+    }
+    index.push("");
+  }
+  writeFileSync(path.join(dir, "MEMORY.md"), index.join("\n"), "utf8");
+  return { dir, count: memories.length };
 }
 
 async function main() {
@@ -69,7 +114,6 @@ async function main() {
   const store = new MemoryStore({
     home: typeof flags.home === "string" ? flags.home : undefined,
     projectDir: typeof flags.project === "string" ? flags.project : undefined,
-    mode: typeof flags.mode === "string" ? flags.mode : undefined,
   });
   try {
     switch (command) {
@@ -80,21 +124,12 @@ async function main() {
         console.log(renderOverview(store, store.getOverview()));
         break;
       case "instructions":
-        console.log(buildInstructions(store));
+        console.log(buildInstructions());
         break;
       case "list": {
-        const rows = store.db
-          .prepare(
-            `SELECT * FROM memories WHERE status='active'
-               AND (scope_kind='global' OR (scope_kind='project' AND scope_key=?))
-             ORDER BY scope_kind, category, updated_at DESC`,
-          )
-          .all(store.projectKey);
-        for (const raw of rows) {
-          const m = store.rowToMemory(raw);
-          console.log(
-            `${m.id}  [${m.scopeKind}]  ${m.category}  (${m.source})  ${m.title}  {${m.keywords.join(", ")}}`,
-          );
+        const rows = store.listMemories();
+        for (const m of rows) {
+          console.log(`${m.id}  [${m.scope}]  (${m.source})  ${m.title}`);
         }
         if (rows.length === 0) console.log("(no memories)");
         break;
@@ -104,9 +139,6 @@ async function main() {
         if (!query) throw new Error("search requires a query");
         const result = await store.searchMemory({
           query,
-          keywords: typeof flags.keywords === "string" ? flags.keywords : undefined,
-          since: typeof flags.since === "string" ? flags.since : undefined,
-          until: typeof flags.until === "string" ? flags.until : undefined,
           limit: typeof flags.limit === "string" ? Number(flags.limit) : 5,
         });
         console.log(renderSearchResult(result));
@@ -115,60 +147,44 @@ async function main() {
       case "get": {
         const titles = positional.slice(1);
         if (titles.length === 0) throw new Error("get requires at least one exact title");
-        const result = store.getMemoriesByTitles(titles);
-        console.log(renderGetResult(result, titles));
+        console.log(renderGetResult(store.getMemoriesByTitles(titles), titles));
         break;
       }
       case "add": {
         const title = positional[1];
         const content = positional[2];
-        if (!title || !content) throw new Error('add requires <title> <content> --category <code> [--keywords "a, b"]');
+        if (!title || !content) throw new Error('add requires <title> <content> [--keywords "a, b"] [--scope global|project]');
         const res = store.createMemory({
           title,
           content,
-          keywords: typeof flags.keywords === "string" ? flags.keywords : title,
-          usage_scenario: typeof flags.usage === "string" ? flags.usage : undefined,
-          category: typeof flags.category === "string" ? flags.category : "others",
+          keywords: typeof flags.keywords === "string" ? flags.keywords : undefined,
+          scope: typeof flags.scope === "string" ? flags.scope : undefined,
           source: flags.source === "user" ? "user" : "auto",
-          scopeKind: typeof flags.scope === "string" ? flags.scope : undefined,
         });
-        await store.tryEmbedMemory(res.id);
         console.log(`${res.message}\nid: ${res.id}`);
         break;
       }
       case "delete": {
         const id = positional[1];
         if (!id) throw new Error("delete requires <id>");
-        const res = store.deleteMemory({ id, source: flags.source === "user" ? "user" : "auto" });
+        const res = store.deleteMemory({ id });
         console.log(`${res.message}\nid: ${res.id}`);
         break;
       }
-      case "short": {
-        for (const s of store.recentShortTerms(20)) {
-          console.log(`${s.id}  ${s.eventTime}  ${s.title}\n    ${s.digest}`);
-        }
+      case "export": {
+        const out = exportMarkdown(store, typeof flags.out === "string" ? flags.out : undefined);
+        console.log(`exported ${out.count} memories to ${out.dir}`);
         break;
       }
       case "reindex": {
-        // Rebuild the FTS index from durable data and regenerate mirror files/indexes.
-        store.db.exec(`INSERT INTO memories_fts(memories_fts) VALUES('rebuild')`);
-        store.db.exec(`INSERT INTO short_term_fts(short_term_fts) VALUES('rebuild')`);
-        if (store.filesEnabled) {
-          for (const raw of store.db.prepare(`SELECT * FROM memories WHERE status='active'`).all()) {
-            store.mirrorUpsert(raw);
-          }
-          store.rebuildAllMirrorIndexes();
-        }
-        console.log("reindexed FTS and Markdown mirror");
+        store.db.exec("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')");
+        console.log("reindexed FTS");
         break;
       }
       case "path":
         console.log(store.home);
         break;
       default:
-        if (existsSync(path.join(process.cwd(), command))) {
-          // ignore accidental file argument
-        }
         usage();
         process.exitCode = 2;
     }

@@ -31,73 +31,30 @@ function okResult(text) {
   return { content: [{ type: "text", text }] };
 }
 
-const UPDATE_FIELDS = ["title", "content", "append", "keywords", "usage_scenario", "category", "scopeKind"];
-
-/**
- * Resolve the effective UpdateMemory action. Explicit action always wins;
- * otherwise infer create (no id) or update (id plus any update field). Delete
- * must be explicit so a bare id can never delete a memory by accident.
- */
-export function inferUpdateAction(input = {}) {
-  const explicit = String(input.action ?? "").trim().toLowerCase();
-  if (explicit) return explicit;
-  const hasId = input.id != null && String(input.id).trim() !== "";
-  if (!hasId) return "create";
-  const hasUpdateField = UPDATE_FIELDS.some((field) => {
-    const value = input[field];
-    return value !== undefined && value !== null && value !== "";
-  });
-  if (hasUpdateField) return "update";
-  throw new MemoryError(
-    `cannot infer action for id=${input.id}: pass action="delete" to delete it, or include content/append/title/keywords to update it`,
-  );
-}
-
 export async function executeTool(store, name, args = {}) {
   const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   try {
     store.refreshProjectIdentity?.();
     if (name === "GetMemory") {
-      const titles = input.titles;
-      if (!Array.isArray(titles)) throw new MemoryError("titles is required and must be an array of strings");
-      const result = store.getMemoriesByTitles(titles);
-      const text = renderGetResult(result, titles);
-      return okResult(text);
+      if (!Array.isArray(input.titles)) throw new MemoryError("titles is required and must be an array of strings");
+      const result = store.getMemoriesByTitles(input.titles);
+      return okResult(renderGetResult(result, input.titles));
     }
     if (name === "SearchMemory") {
-      const result = await store.searchMemory({
-        query: input.query,
-        keywords: input.keywords,
-        since: input.since,
-        until: input.until,
-      });
+      const result = await store.searchMemory({ query: input.query });
       return okResult(renderSearchResult(result));
     }
-    if (name === "UpdateMemory") {
-      const action = inferUpdateAction(input);
-      if (action === "create") {
-        if (input.id != null && String(input.id).trim() !== "") {
-          throw new MemoryError("id is not accepted on create");
-        }
-        if (input.append != null) throw new MemoryError("append is only accepted on update");
-        const res = store.createMemory(input);
-        await store.tryEmbedMemory(res.id);
-        return okResult(`${res.message}\nid: ${res.id}\nscopeKind: ${res.scopeKind}\ncategory: ${res.category}\nsource: ${res.source}`);
-      }
-      if (action === "update") {
-        const res = store.updateMemory(input);
-        await store.tryEmbedMemory(res.id);
-        return okResult(`${res.message}\nid: ${res.id}\nscopeKind: ${res.scopeKind}\ncategory: ${res.category}\nsource: ${res.source}`);
-      }
-      if (action === "delete") {
-        const res = store.deleteMemory(input);
-        return okResult(`${res.message}\nid: ${res.id}`);
-      }
-      throw new MemoryError('action must be "create", "update" or "delete"');
+    if (name === "SaveMemory") {
+      const hasId = input.id != null && String(input.id).trim() !== "";
+      const res = hasId ? store.updateMemory(input) : store.createMemory(input);
+      return okResult(`${res.message}\nid: ${res.id}`);
+    }
+    if (name === "DeleteMemory") {
+      const res = store.deleteMemory({ id: input.id });
+      return okResult(`${res.message}\nid: ${res.id}`);
     }
     throw new MemoryError(`unknown memory tool: ${String(name)}`);
   } catch (err) {
-    if (err instanceof MemoryError) return errorResult(err);
     return errorResult(err);
   }
 }
@@ -118,14 +75,14 @@ export function createMcpServer(store) {
             protocolVersion: requested,
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "opencode-memory", title: "OpenCode Memory", version: SERVER_VERSION },
-            instructions: buildInstructions(store),
+            instructions: buildInstructions(),
           };
           return isNotification ? null : { jsonrpc: "2.0", id, result };
         }
         case "ping":
           return isNotification ? null : { jsonrpc: "2.0", id, result: {} };
         case "tools/list":
-          return isNotification ? null : { jsonrpc: "2.0", id, result: { tools: buildToolDefs(store.mode) } };
+          return isNotification ? null : { jsonrpc: "2.0", id, result: { tools: buildToolDefs() } };
         case "tools/call": {
           const result = await executeTool(store, params?.name, params?.arguments);
           return isNotification ? null : { jsonrpc: "2.0", id, result };
