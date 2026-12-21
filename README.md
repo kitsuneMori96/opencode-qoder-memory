@@ -15,7 +15,7 @@
 `kv` 表仅存概览版本号。
 
 - `GetMemory(titles)`：按精确标题读取正文（大小写不敏感，1–5 个）。
-- `SearchMemory(query)`：一句完整的主题描述，FTS5 返回最多 5 条正文。
+- `SearchMemory(query)`：一句完整的主题描述。FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；仅当没有字段命中时才用正文结果，并裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；最多返回 5 条正文。
 - `SaveMemory(id?, title, content, keywords?, scope?, source?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`。
 - `DeleteMemory(id)`：按 id 删除。提示词约束只在用户要求或记录明确过时/冲突时使用。
 
@@ -68,11 +68,12 @@ test/              node:test 测试（store / MCP stdio / plugin）
 
 - `instructions` 仅一句（87 字符）：告知模型有持久记忆系统及其 global/project 划分，读写方式由工具描述自然表达。
 - 四个工具 schema 合计约 1.24k 字符，参数描述只保留默认值等必要信息。
-- 固定开销合计约 1.32k 字符（测试预算上限 1,400）；加上真实记忆库的 `<memory_overview>` 系统块（约 0.7k），对话起始固定注入约 2.0k 字符。
+- 固定开销合计约 1.37k 字符（测试预算上限 1,400）；加上真实记忆库的 `<memory_overview>` 系统块（完整标题列表约 1.5k），对话起始固定注入约 2.9k 字符。
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 20 条；不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。模型看到标题后按需调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）读取正文。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 100 条（真实库 80 条 global + 7 条 project 全量列出约 1.5k 字符），不再把较旧的规则类记忆藏在截断之后；不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）时进入上下文。
 - **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
 - **压缩后**（`compaction` hook）重置会话注入状态。
@@ -100,7 +101,7 @@ test/              node:test 测试（store / MCP stdio / plugin）
 | `OPENCODE_MEMORY_DATABASE_PATH` | `<home>/memory.db` | DB 路径覆盖 |
 | `OPENCODE_MEMORY_PROJECT` | `process.cwd()`（插件用 `ctx.location.directory`） | project scope 对应目录 |
 | `OPENCODE_MEMORY_PROJECT_KEY` | 空 | 直接指定 project scope key |
-| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `20` | 每个 scope 概览最多列出的条数 |
+| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `100` | 每个 scope 概览最多列出的条数 |
 | `OPENCODE_MEMORY_DEBUG` | 关 | 插件把调试日志写入 `<home>/debug.log` |
 | `OPENCODE_MEMORY_DEBUG_FILE` | `<home>/debug.log` | 调试日志路径 |
 | `OPENCODE_MEMORY_INJECT` | `1` | 插件是否注入上下文 |
@@ -128,6 +129,6 @@ node src/cli.mjs path
 npm test
 ```
 
-- `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
+- `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索与字段优先排序、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
 - `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数。
 - `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置。

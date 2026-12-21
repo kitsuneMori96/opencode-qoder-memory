@@ -19,7 +19,7 @@ export function buildToolDefs() {
 
   const searchMemory = {
     name: "SearchMemory",
-    description: "Search memories by topic (one sentence).",
+    description: "Search memories by topic before tasks that may have prior context (one sentence).",
     inputSchema: {
       type: "object",
       properties: {

@@ -17,7 +17,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { buildMatchQuery, buildSearchText, oneLine, splitKeywords } from "./text.mjs";
+import { analyzeTokens, buildMatchQuery, buildSearchText, oneLine, splitKeywords } from "./text.mjs";
 
 export class MemoryError extends Error {
   constructor(message, code = "MEMORY_ERROR") {
@@ -243,8 +243,8 @@ export class MemoryStore {
     );
     this.projectCanonical = options.projectCanonical ? normalizePathForLookup(options.projectCanonical) : null;
     this._explicitProjectKey = options.projectKey || env.OPENCODE_MEMORY_PROJECT_KEY || null;
-    const limit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 20);
-    this.overviewLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 40;
+    const limit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 100);
+    this.overviewLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 100;
     this.migratedFromV2 = false;
     this.backupPath = null;
 
@@ -737,17 +737,50 @@ export class MemoryStore {
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 5;
     const match = buildMatchQuery(query);
     if (!match) return { query, memories: [] };
-    const rows = this.db
+    const candidates = this.db
       .prepare(
         `SELECT m.*, bm25(memories_fts) AS score
          FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
          WHERE memories_fts MATCH ? AND (${this._scopeClause("m")})
          ORDER BY score LIMIT ?`,
       )
-      .all(match, this.projectKey, limit);
+      .all(match, this.projectKey, Math.max(limit * 8, 40));
+    const queryTokens = new Set(analyzeTokens(query));
+    const scored = candidates.map((row) => {
+      const titleTokens = new Set(analyzeTokens(row.title));
+      const keywordTokens = new Set(analyzeTokens(row.keywords));
+      let titleHits = 0;
+      let keywordHits = 0;
+      for (const token of queryTokens) {
+        if (titleTokens.has(token)) titleHits += 1;
+        else if (keywordTokens.has(token)) keywordHits += 1;
+      }
+      return { row, titleHits, keywordHits };
+    });
+    const fieldHits = scored.filter((r) => r.titleHits > 0 || r.keywordHits > 0);
+    let ranked;
+    if (fieldHits.length > 0) {
+      // Prefer memories whose title/keywords match the query; content-only hits
+      // are only used when no title or keyword matches.
+      ranked = fieldHits.sort(
+        (a, b) =>
+          b.titleHits - a.titleHits ||
+          b.keywordHits - a.keywordHits ||
+          a.row.score - b.row.score,
+      );
+    } else {
+      ranked = scored.sort((a, b) => a.row.score - b.row.score);
+    }
+    // bm25 scores are negative; drop weak tail hits far from the best match
+    // so unrelated long bodies are not dumped into the context.
+    const best = ranked.reduce((min, r) => Math.min(min, r.row.score), 0);
+    if (best < 0) ranked = ranked.filter((r) => r.row.score <= best * 0.25);
     return {
       query,
-      memories: rows.map((row) => ({ ...this.rowToMemory(row), score: row.score })),
+      memories: ranked.slice(0, limit).map(({ row }) => ({
+        ...this.rowToMemory(row),
+        score: row.score,
+      })),
     };
   }
 

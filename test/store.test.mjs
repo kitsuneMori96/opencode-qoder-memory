@@ -196,6 +196,22 @@ describe("MemoryStore CRUD", () => {
     assert.ok(zh.memories.some((m) => m.title === "中文沟通偏好"));
     const en = await store.searchMemory({ query: "how do database migrations work" });
     assert.ok(en.memories.some((m) => m.title === "Database migration policy"));
+    // Field (title/keyword) matches outrank content-only hits, and weak tails are dropped.
+    store.createMemory({
+      title: "部署前置检查",
+      content: "发布前先在维护窗口停掉旧服务，再执行部署脚本。",
+      keywords: "部署, 发布",
+      scope: "global",
+    });
+    store.createMemory({
+      title: "随手记录",
+      content: "部署 部署 部署 旧服务 维护窗口 发布 发布 部署脚本",
+      keywords: "杂项",
+      scope: "global",
+    });
+    const ranked = await store.searchMemory({ query: "部署前先关旧服务" });
+    assert.equal(ranked.memories[0].title, "部署前置检查");
+    assert.ok(!ranked.memories.some((m) => m.title === "随手记录"));
     let none = await store.searchMemory({ query: "" }).catch((err) => err);
     assert.ok(none instanceof MemoryError);
   });
