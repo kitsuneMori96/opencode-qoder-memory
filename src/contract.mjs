@@ -3,7 +3,6 @@
 
 import {
   categoryCodes,
-  categoryListText,
   GROUP_DISPLAY,
   normalizeMode,
 } from "./categories.mjs";
@@ -17,9 +16,7 @@ export function buildToolDefs(modeInput) {
   const getMemory = {
     name: "GetMemory",
     description:
-      "Read persistent long-term (and short-term) memory bodies by exact title. This is NOT a relevance search: use SearchMemory when you do not have exact titles. " +
-      "Titles must be copied verbatim from the memory overview, a SearchMemory result, or an injected memory block (strip any leading [U]). " +
-      "Reuse unchanged bodies already in context; re-fetch only if unavailable or changed. A miss does not prove absence.",
+      "Read full memory bodies by exact title (not a relevance search). Copy titles verbatim from the overview, search results or injected blocks (strip leading [U]); reuse bodies already in context. A miss does not prove absence; use SearchMemory if unsure.",
     inputSchema: {
       type: "object",
       properties: {
@@ -27,8 +24,7 @@ export function buildToolDefs(modeInput) {
           type: "array",
           items: { type: "string" },
           maxItems: 5,
-          description:
-            "Up to 5 exact titles copied verbatim from the overview, search results or injected blocks; never guess or paraphrase.",
+          description: "1-5 exact titles copied verbatim.",
         },
       },
       required: ["titles"],
@@ -39,29 +35,25 @@ export function buildToolDefs(modeInput) {
   const searchMemory = {
     name: "SearchMemory",
     description:
-      "Search your persistent long-term memory by topic whenever an answer or action could depend on what the user previously said (preferences, habits, environment, terminology, conventions, past decisions) and you do not have exact titles, or when unsure whether something is stored. " +
-      "Returns full bodies of the best-matching long-term memories, then title-only recommendations and related short-term task digests. " +
-      "Search queries are hybrid keyword (FTS5) + optional semantic. Previously surfaced memories may be omitted; an empty result does not prove absence. " +
-      "Use one complete sentence with context. Do not repeat similar queries without new information.",
+      "Search persistent memory by topic when an answer or action could depend on what the user told you and you lack exact titles, or when unsure whether it is stored. Use one complete sentence with context; do not repeat similar queries. Returns matching bodies, title-only leads and short-term task digests. Previously surfaced memories may be omitted; an empty result does not prove absence.",
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "One complete sentence with the topic and necessary context, not loose keywords.",
+          description: "One complete sentence with topic and context, not loose keywords.",
         },
         keywords: {
           type: "string",
-          description:
-            "Optional: up to 5 comma-separated terms copied verbatim from overview keywords to boost matching. Omit if unsure.",
+          description: "Optional: up to 5 comma-separated terms copied from overview keywords.",
         },
         since: {
           type: "string",
-          description: "Optional short-term window start relative to now: 30m, 2h, 7d, 1w. Omit for no lower bound.",
+          description: "Optional short-term window start: 30m, 2h, 7d, 1w.",
         },
         until: {
           type: "string",
-          description: "Optional short-term window end relative to now: 30m, 2h, 7d, 1w, or now. Omit for no upper bound.",
+          description: "Optional short-term window end: 30m, 2h, 7d, 1w or now.",
         },
       },
       required: ["query"],
@@ -72,64 +64,57 @@ export function buildToolDefs(modeInput) {
   const updateMemory = {
     name: "UpdateMemory",
     description:
-      "Create, update or delete persistent memories. action can be omitted: no id => create; id + update fields => update; delete must be explicit (action=\"delete\").\n" +
-      'Examples: create {"title":"...","content":"...","category":"project_architecture","source":"user"}; update {"id":"mem_...","append":"new fact"}; delete {"action":"delete","id":"mem_..."}.\n' +
-      "- create: title and content required; keywords optional (derived from title if omitted), category optional (closest enum code, else others). After a normal create, stop: do not verify, renew or merge. If the same title already exists, update that id instead.\n" +
-      "- update: id required; use append to add a new fact without rewriting, or content to replace the whole body (if both, content is replaced then append is added). Category is immutable and scope cannot move in place; omit category/scopeKind on update.\n" +
-      "- delete: id required (long-term or short-term from GetMemory). Short-term records allow delete only; explicit source=\"auto\" cannot delete source=user records.\n" +
-      "Write only durable information that will matter in future sessions; never store secrets, credentials, tokens, passwords, private identifiers or raw conversation logs.\n" +
-      "source: user for explicit user intent or confirmed changes; auto for autonomous notes (default on create, and required by reflection). On update/delete omit source to keep the record's current source; explicit source=\"auto\" is rejected on user-maintained records.\n" +
-      "scopeKind: omit by default; category routes user-profile/behavior specs to global and other categories to project. Only explicit user scope intent may pass scopeKind together with source=\"user\".\n" +
-      "Limits are auto-normalized: keywords trimmed to 5, usage_scenario to 3, title to 100 chars; the result reports any adjustments.",
+      "Create, update or delete persistent memories. action can be omitted: no id => create; id + update fields => update; delete needs action=\"delete\".\n" +
+      'Example: {"title":"...","content":"...","category":"project_architecture","source":"user"} or {"id":"mem_...","append":"new fact"}.\n' +
+      "Write only durable, reusable information; never secrets, credentials, tokens, private identifiers or raw logs. If the title already exists, update that id instead; after a create, stop without verifying.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
           enum: ["create", "update", "delete"],
-          description:
-            "Optional. Omit when obvious: no id => create; id with content/append/title/keywords/etc. => update. Delete must be explicit: action=\"delete\" with id.",
+          description: "Optional. No id => create; id + fields => update; delete needs explicit \"delete\" with id.",
         },
         source: {
           type: "string",
           enum: ["user", "auto"],
           description:
-            "user or auto. On create default auto; on update/delete omit to keep the record's current source. Explicit auto cannot modify/delete source=user records.",
+            "user = user-stated/confirmed changes; auto = own notes (create default). Omit on update/delete to keep current source; explicit auto cannot alter source=user records.",
         },
         id: {
           type: "string",
-          description: "Required for update/delete; copy from results or overview. update accepts long-term ids only.",
+          description: "Update/delete target id (from results/overview); update accepts long-term ids only.",
         },
         title: {
           type: "string",
-          description: "Required on create; optional on update. Short, unique in scope, single line (max 100 chars; longer is truncated).",
+          description: "Create required; unique in scope, one line (max 100, truncated).",
         },
         content: {
           type: "string",
-          description: "Required on create; on update replaces the whole body (prefer append for adding one fact). Concise, self-contained.",
+          description: "Create required. Update replaces the whole body (prefer append for one new fact).",
         },
         append: {
           type: "string",
-          description: "Update only: append this text as a new paragraph to the current body, avoiding a full rewrite. With content, content is replaced first.",
+          description: "Update only: add as a new paragraph after the current body (after content when both given).",
         },
         keywords: {
           type: "string",
-          description: "Optional on create (derived from title if omitted). Comma-separated, auto-trimmed to 5 terms of 60 chars; omit on update to preserve.",
+          description: "Create optional (title if omitted); comma-separated, trimmed to 5. Omit on update to preserve.",
         },
         usage_scenario: {
           type: "array",
           items: { type: "string" },
-          description: "Optional 0-3 retrieval triggers; extra items are trimmed. Omit on update to preserve, [] to clear.",
+          description: "Optional 0-3 retrieval triggers; extras trimmed. Omit to preserve, [] clears.",
         },
         category: {
           type: "string",
           enum: categoryCodes(mode),
-          description: "On create pick the closest code; omitted/unknown falls back to others. Omit on update/delete (category is immutable).",
+          description: "Create: closest enum code (unknown => others). Immutable: omit on update/delete.",
         },
         scopeKind: {
           type: "string",
           enum: ["global", "project"],
-          description: "Optional; omit by default. Only with explicit user scope intent, together with source=\"user\". Update cannot move scope in place.",
+          description: "Omit by default (routed by category); explicit global/project only with source=\"user\" and user intent.",
         },
       },
       anyOf: [
@@ -153,13 +138,11 @@ export function buildToolDefs(modeInput) {
   return [getMemory, searchMemory, updateMemory];
 }
 
-export function buildWriteGuidance(modeInput) {
-  const mode = normalizeMode(modeInput);
+export function buildWriteGuidance() {
   return [
-    "Memory is your persistent long-term context across sessions and projects: a global scope about the user and a project scope about this workspace. Treat it as something you already know, not an external database.",
-    "Reading: whenever an answer or action could depend on what the user has previously told you — their preferences, habits, environment, conventions, terminology or past decisions — and the relevant memory is not already in your context, check the overview and retrieve it (GetMemory with exact titles, or SearchMemory with one complete sentence when unsure) before deciding. Do not assume nothing is stored: overview titles are leads, and a miss does not prove absence. If a word or name could have a user-specific meaning, check before interpreting it. Use your own judgment about when memory matters; do not narrate lookups.",
-    "Writing: when the user explicitly says to remember / save / 记住 / 记下来 / 别忘了 something, you must save it in the same turn with UpdateMemory (source=\"user\"). Even without such a request, proactively save durable information in the same turn instead of waiting for reflection: lasting user preferences, corrections, constraints, decisions and their reasons, reusable lessons, and stable facts. Facts about the user (identity, aliases and terminology, devices/environment, habits, long-term goals) belong to the global scope; facts about this project/repository belong to the project scope. Do not save transient task details, obvious facts, secrets, credentials, private identifiers or raw logs. When unsure whether something is worth keeping, lean toward saving it; update the existing id instead of duplicating, and prefer append when adding a fact to an existing memory.",
-    `Current mode/domain: ${mode}. Use source="user" for explicit user intent or confirmed changes and source="auto" for your own notes; omit scopeKind unless the user's scope intent is explicit. UpdateMemory can infer create/update when action is omitted (delete always needs action="delete"); omitting source on update/delete keeps the record's current source, and explicit source="auto" cannot modify user-maintained records.`,
+    "Persistent memory spans sessions as global (about the user) and project (this workspace) scopes. Treat it as something you already know, not an external database; do not narrate lookups.",
+    "Reading: whenever an answer or action could depend on what the user previously told you (preferences, habits, environment, terminology, past decisions), check the overview and retrieve with GetMemory (exact titles) or SearchMemory (one complete sentence) before deciding. Titles are leads; a miss does not prove absence; if a name could be user-specific, check first.",
+    "Writing: when the user says remember / save / 记住 / 记下来 / 别忘了, save it this turn with UpdateMemory (source=\"user\"). Otherwise proactively save durable preferences, corrections, decisions and reasons, reusable lessons and stable facts in the same turn; skip transient details, obvious facts, secrets and raw logs. User facts/equipment go global; repository facts go project. Update existing ids instead of duplicating; prefer append for new facts.",
   ].join("\n");
 }
 
@@ -208,11 +191,11 @@ export function buildInstructions(store) {
   // overview exists only once in the system prompt, never as stale + fresh
   // copies. Clients without the plugin can call SearchMemory instead.
   return [
-    `Persistent memory is provided by the local MCP server "${SERVER_NAME}" (tools: SearchMemory, GetMemory, UpdateMemory; under Code Mode call tools.memory.SearchMemory / tools.memory.GetMemory / tools.memory.UpdateMemory). Memory survives across sessions and is shared between the global scope and this project's scope.`,
+    `Persistent memory is provided by the local MCP server "${SERVER_NAME}" (tools: GetMemory, SearchMemory, UpdateMemory; Code Mode: tools.memory.*).`,
     "",
     buildWriteGuidance(store.mode),
     "",
-    "The memory overview is injected into context automatically when the OpenCode memory plugin is active; if you do not see one, call SearchMemory to discover stored memories.",
+    "The memory overview is injected automatically when the OpenCode memory plugin is active; if absent, call SearchMemory to discover memories.",
   ].join("\n");
 }
 

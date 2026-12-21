@@ -7,6 +7,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 
+import { buildInstructions, buildToolDefs } from "../src/contract.mjs";
 import { executeTool, inferUpdateAction } from "../src/server.mjs";
 import { MemoryStore } from "../src/store.mjs";
 
@@ -272,6 +273,15 @@ describe("MCP stdio server end-to-end", () => {
     // tools/call timeouts / unknown tool -> isError result
     const bad = await srv.request("tools/call", { name: "Nope", arguments: {} });
     assert.equal(bad.result.isError, true);
+  });
+});
+
+describe("fixed prompt budget", () => {
+  it("keeps instructions + tool schemas compact", () => {
+    const instructions = buildInstructions({ mode: "coding" });
+    const tools = buildToolDefs("coding").map((t) => JSON.stringify(t)).join("");
+    const total = instructions.length + tools.length;
+    assert.ok(total < 6500, `fixed memory prompt grew to ${total} chars`);
   });
 });
 

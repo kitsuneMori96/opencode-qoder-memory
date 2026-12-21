@@ -158,8 +158,7 @@ describe("OpenCode plugin: context injection", () => {
       assert.match(text1, /<memory_overview>/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
-      assert.match(text1, /memory MCP instructions/);
-      assert.match(text1, /UpdateMemory/);
+      assert.match(text1, /memory tools above/);
       assert.doesNotMatch(text1, /Memory is your persistent long-term context/);
       // Recall is attached to the user message, not to the system prompt.
       assert.doesNotMatch(text1, /<recalled_memories>/);

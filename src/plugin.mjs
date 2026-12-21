@@ -587,7 +587,7 @@ export default {
                     memories: selected,
                     includeOverview: false,
                     includeWriteGuidance: false,
-                    note: "Relevant memories recalled for the current message (apply when relevant; ignore if not):",
+                    note: "Recalled memories for this message (use if relevant; ignore otherwise):",
                   });
                   st.turnMemoryIds = selected.map((m) => m.id);
                 }
@@ -612,8 +612,7 @@ export default {
                 overviewText,
                 includeOverview: true,
                 includeWriteGuidance: false,
-                note:
-                  'Memory tools and principles are in the memory MCP instructions above. If the user says to remember / 记住 / 记下来, save it this turn with UpdateMemory (source="user"). This overview is kept current.',
+                note: "Overview refreshes when memory changes; read/write with the memory tools above.",
               });
               st.overviewVersion = overviewVersion;
               systemRefreshed = true;
