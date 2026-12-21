@@ -31,6 +31,28 @@ function okResult(text) {
   return { content: [{ type: "text", text }] };
 }
 
+const UPDATE_FIELDS = ["title", "content", "append", "keywords", "usage_scenario", "category", "scopeKind"];
+
+/**
+ * Resolve the effective UpdateMemory action. Explicit action always wins;
+ * otherwise infer create (no id) or update (id plus any update field). Delete
+ * must be explicit so a bare id can never delete a memory by accident.
+ */
+export function inferUpdateAction(input = {}) {
+  const explicit = String(input.action ?? "").trim().toLowerCase();
+  if (explicit) return explicit;
+  const hasId = input.id != null && String(input.id).trim() !== "";
+  if (!hasId) return "create";
+  const hasUpdateField = UPDATE_FIELDS.some((field) => {
+    const value = input[field];
+    return value !== undefined && value !== null && value !== "";
+  });
+  if (hasUpdateField) return "update";
+  throw new MemoryError(
+    `cannot infer action for id=${input.id}: pass action="delete" to delete it, or include content/append/title/keywords to update it`,
+  );
+}
+
 export async function executeTool(store, name, args = {}) {
   const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   try {
@@ -52,9 +74,12 @@ export async function executeTool(store, name, args = {}) {
       return okResult(renderSearchResult(result));
     }
     if (name === "UpdateMemory") {
-      const action = String(input.action ?? "").trim();
+      const action = inferUpdateAction(input);
       if (action === "create") {
-        if (input.id != null) throw new MemoryError("id is not accepted on create");
+        if (input.id != null && String(input.id).trim() !== "") {
+          throw new MemoryError("id is not accepted on create");
+        }
+        if (input.append != null) throw new MemoryError("append is only accepted on update");
         const res = store.createMemory(input);
         await store.tryEmbedMemory(res.id);
         return okResult(`${res.message}\nid: ${res.id}\nscopeKind: ${res.scopeKind}\ncategory: ${res.category}\nsource: ${res.source}`);

@@ -92,12 +92,18 @@ describe("MemoryStore CRUD and protection rules", () => {
         err.message.includes(g.id),
     );
 
-    // Invalid category / mode-restricted category.
-    assert.throws(
-      () =>
-        store.createMemory({ title: "x", content: "y", keywords: "z", category: "nope" }),
-      MemoryError,
-    );
+    // Unknown / mode-restricted categories fall back to others with a note.
+    const fallback = store.createMemory({ title: "兜底类目", content: "y", keywords: "z", category: "nope" });
+    assert.equal(fallback.category, "others");
+    assert.match(fallback.message, /using "others"/);
+    const alias = store.createMemory({
+      title: "类目别名",
+      content: "y",
+      keywords: "z",
+      category: "Project Architecture",
+    });
+    assert.equal(alias.category, "project_architecture");
+    assert.match(alias.message, /normalized to "project_architecture"/);
   });
 
   it("enforces source/scope/category protection on update and delete", () => {
@@ -127,6 +133,16 @@ describe("MemoryStore CRUD and protection rules", () => {
     const upd = store.updateMemory({ id: userMem.id, source: "user", content: "喜欢非常简洁的回答。" });
     assert.equal(upd.source, "user");
     assert.match(upd.memory.content, /非常简洁/);
+
+    // omitting source on update inherits the existing source (no retry needed)
+    const inherited = store.updateMemory({ id: userMem.id, append: "补充：不喜欢冗长解释。" });
+    assert.equal(inherited.source, "user");
+    assert.match(inherited.memory.content, /非常简洁[\s\S]*不喜欢冗长解释/);
+    // explicit auto is still rejected for user-maintained records
+    assert.throws(
+      () => store.updateMemory({ id: userMem.id, source: "auto", content: "changed" }),
+      /user-maintained/,
+    );
 
     // auto can update auto memory, and promoting to user works
     const upd2 = store.updateMemory({ id: autoMem.id, source: "auto", content: "更新后的笔记。" });
@@ -178,8 +194,9 @@ describe("MemoryStore CRUD and protection rules", () => {
     });
     assert.equal(explicitGlobal.scopeKind, "global");
 
-    // delete user memory with user source
-    const del = store.deleteMemory({ id: userMem.id, source: "user" });
+    // delete user memory: omitted source is allowed, explicit auto is not
+    assert.throws(() => store.deleteMemory({ id: userMem.id, source: "auto" }), /user-maintained/);
+    const del = store.deleteMemory({ id: userMem.id });
     assert.equal(del.success, true);
     // updating deleted id fails
     assert.throws(() => store.updateMemory({ id: userMem.id, content: "x" }), /no active long-term memory/);
@@ -194,22 +211,36 @@ describe("MemoryStore CRUD and protection rules", () => {
     assert.ok(recreated.id);
   });
 
-  it("validates field limits", () => {
-    assert.throws(
-      () => store.createMemory({ title: "t", content: "c", keywords: "a,b,c,d,e,f", category: "others" }),
-      /at most 5/,
-    );
-    assert.throws(
-      () =>
-        store.createMemory({
-          title: "t",
-          content: "c",
-          keywords: "a",
-          category: "others",
-          usage_scenario: ["1", "2", "3", "4"],
-        }),
-      /at most 3/,
-    );
+  it("auto-normalizes soft limits and reports adjustments", () => {
+    const res = store.createMemory({
+      title: "长标题".repeat(50),
+      content: "正文",
+      keywords: "a,b,c,d,e,f",
+      category: "others",
+      usage_scenario: ["1", "2", "3", "4"],
+    });
+    assert.equal(res.memory.keywords.length, 5);
+    assert.equal(res.memory.usageScenario.length, 3);
+    assert.equal(Array.from(res.memory.title).length, 100);
+    assert.ok(res.warnings.length >= 3);
+    assert.match(res.message, /adjusted:/);
+
+    // Missing keywords / category are derived rather than rejected.
+    const minimal = store.createMemory({ title: "最小记忆", content: "只给标题和正文。" });
+    assert.deepEqual(minimal.memory.keywords, ["最小记忆"]);
+    assert.equal(minimal.category, "others");
+    assert.match(minimal.message, /derived from title/);
+
+    // Partial update with append; content + append replaces then appends.
+    const appended = store.updateMemory({ id: minimal.id, append: "追加的一段。" });
+    assert.match(appended.memory.content, /只给标题和正文。\n\n追加的一段。/);
+    const both = store.updateMemory({ id: minimal.id, content: "新正文", append: "再加一段" });
+    assert.equal(both.memory.content, "新正文\n\n再加一段");
+    assert.throws(() => store.updateMemory({ id: minimal.id, append: "x".repeat(20001) }), /20000/);
+
+    // Hard errors remain for missing title/content/source and oversized titles list.
+    assert.throws(() => store.createMemory({ title: "", content: "c" }), /title is required/);
+    assert.throws(() => store.createMemory({ title: "t", content: "" }), /content is required/);
     assert.throws(
       () => store.createMemory({ title: "t", content: "c", keywords: "a", category: "others", source: "bot" }),
       /source must be/,
@@ -247,8 +278,8 @@ describe("MemoryStore CRUD and protection rules", () => {
     assert.throws(() => store.deleteMemory({ id: st.id, source: "auto" }), /source="user"/);
     // update is rejected (treated as long-term lookup miss)
     assert.throws(() => store.updateMemory({ id: st.id, content: "x" }), /no active long-term memory/);
-    // user delete works
-    const del = store.deleteMemory({ id: st.id, source: "user" });
+    // user delete works, and omitting source also works for explicit delete
+    const del = store.deleteMemory({ id: st.id });
     assert.equal(del.success, true);
   });
 });

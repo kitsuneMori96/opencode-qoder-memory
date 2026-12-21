@@ -22,8 +22,8 @@ import {
   GROUP_DISPLAY,
   GROUP_ORDER,
   isGlobalDefaultCategory,
-  isKnownCategory,
   normalizeMode,
+  resolveCategory,
 } from "./categories.mjs";
 import {
   cosineSimilarity,
@@ -293,6 +293,16 @@ function logWarn(...args) {
   if (process.env.OPENCODE_MEMORY_DEBUG) console.error("[opencode-memory]", ...args);
 }
 
+function withAdjustments(message, warnings) {
+  return warnings && warnings.length > 0 ? `${message} (adjusted: ${warnings.join("; ")})` : message;
+}
+
+function normalizeSourceInput(value) {
+  if (value == null) return null;
+  const source = String(value).trim().toLowerCase();
+  return source || null;
+}
+
 function safeFilePart(value, maxLen = 40) {
   const s = String(value ?? "")
     .normalize("NFKC")
@@ -509,58 +519,85 @@ export class MemoryStore {
   // Validation / normalization
   // ---------------------------------------------------------------------------
 
-  normalizeTitle(value) {
-    const title = oneLine(value);
+  normalizeTitle(value, warnings = []) {
+    const cleaned = String(value ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+    let title = oneLine(cleaned);
     if (!title) throw new MemoryError("title is required");
-    if (/[\u0000-\u001f\u007f]/.test(String(value ?? "").replace(/\r?\n/g, " "))) {
-      throw new MemoryError("title must not contain control characters");
+    const chars = Array.from(title);
+    if (chars.length > 100) {
+      title = chars.slice(0, 100).join("").trim();
+      warnings.push("title truncated to 100 characters");
     }
-    if (Array.from(title).length > 100) throw new MemoryError("title must be at most 100 characters");
     return title;
   }
 
-  normalizeContent(value) {
+  normalizeContent(value, label = "content") {
     const content = String(value ?? "").replace(/\r\n?/g, "\n").trim();
-    if (!content) throw new MemoryError("content is required");
+    if (!content) throw new MemoryError(`${label} is required`);
     if (content.length > 20000) throw new MemoryError("content must be at most 20000 characters");
     return content;
   }
 
-  normalizeKeywords(value) {
-    const keywords = splitKeywords(value);
-    if (keywords.length === 0) throw new MemoryError("keywords is required (comma-separated terms)");
-    if (keywords.length > 5) {
-      throw new MemoryError("keywords: at most 5 comma-separated terms are allowed");
+  normalizeKeywords(value, warnings = [], fallback = "", fallbackLabel = "title") {
+    const keywords = [];
+    const seen = new Set();
+    for (const raw of splitKeywords(value)) {
+      let item = raw;
+      if (Array.from(item).length > 60) {
+        item = Array.from(item).slice(0, 60).join("").trim();
+        warnings.push("keyword truncated to 60 characters");
+      }
+      const key = item.toLowerCase();
+      if (!item || seen.has(key)) continue;
+      seen.add(key);
+      keywords.push(item);
     }
-    for (const k of keywords) {
-      if (Array.from(k).length > 60) throw new MemoryError(`keyword too long: "${k.slice(0, 20)}…"`);
+    if (keywords.length > 5) {
+      warnings.push(`keywords truncated to 5 (${keywords.length} given)`);
+      return keywords.slice(0, 5);
+    }
+    if (keywords.length === 0) {
+      const fallbackItems = splitKeywords(fallback);
+      if (fallbackItems.length > 0) {
+        const item = Array.from(fallbackItems[0]).slice(0, 60).join("").trim();
+        warnings.push(`keywords missing; derived from ${fallbackLabel}`);
+        return [item];
+      }
+      throw new MemoryError("keywords is required (comma-separated terms)");
     }
     return keywords;
   }
 
-  normalizeUsageScenario(value) {
+  normalizeUsageScenario(value, warnings = []) {
     const usage = parseUsageScenario(value);
     if (usage === undefined) return [];
-    if (usage.length > 3) {
-      throw new MemoryError("usage_scenario: at most 3 items are allowed");
-    }
-    for (const item of usage) {
+    const normalized = usage.map((item) => {
       if (Array.from(item).length > 200) {
-        throw new MemoryError("usage_scenario: each item must be at most 200 characters");
+        warnings.push("usage_scenario item truncated to 200 characters");
+        return Array.from(item).slice(0, 200).join("").trim();
       }
+      return item;
+    });
+    if (normalized.length > 3) {
+      warnings.push(`usage_scenario truncated to 3 (${normalized.length} given)`);
+      return normalized.slice(0, 3);
     }
-    return usage;
+    return normalized;
   }
 
-  validateCategory(category) {
+  validateCategory(category, warnings = []) {
     const c = String(category ?? "").trim();
-    if (!c) throw new MemoryError("category is required for create");
-    if (!isKnownCategory(c, this.mode)) {
-      throw new MemoryError(
-        `unknown category "${c}" for mode "${this.mode}"; use one of the listed categories, or "others" if none fits`,
-      );
+    if (!c) {
+      warnings.push('category missing; using "others"');
+      return "others";
     }
-    return c;
+    const resolved = resolveCategory(c, this.mode);
+    if (!resolved || resolved.unsupported) {
+      warnings.push(`category "${c}" is unknown or unavailable in mode "${this.mode}"; using "others"`);
+      return "others";
+    }
+    if (resolved.adjusted) warnings.push(`category "${c}" normalized to "${resolved.code}"`);
+    return resolved.code;
   }
 
   rowToMemory(row) {
@@ -640,11 +677,13 @@ export class MemoryStore {
   // ---------------------------------------------------------------------------
 
   createMemory(input = {}) {
-    const source = input.source == null ? "auto" : String(input.source);
+    const warnings = [];
+    const source = normalizeSourceInput(input.source) ?? "auto";
     if (source !== "user" && source !== "auto") {
       throw new MemoryError('source must be "user" or "auto"');
     }
-    let scopeKind = input.scopeKind;
+    let scopeKind = input.scopeKind == null ? null : String(input.scopeKind).trim().toLowerCase();
+    if (scopeKind === "") scopeKind = null;
     if (scopeKind != null) {
       if (scopeKind !== "global" && scopeKind !== "project") {
         throw new MemoryError("scopeKind must be global or project");
@@ -655,15 +694,15 @@ export class MemoryStore {
         );
       }
     }
-    const category = this.validateCategory(input.category);
+    const category = this.validateCategory(input.category, warnings);
     if (scopeKind == null) {
       scopeKind = isGlobalDefaultCategory(category) ? "global" : "project";
     }
     const scopeKey = scopeKind === "global" ? "" : this.projectKey;
-    const title = this.normalizeTitle(input.title);
+    const title = this.normalizeTitle(input.title, warnings);
     const content = this.normalizeContent(input.content);
-    const keywords = this.normalizeKeywords(input.keywords);
-    const usage = this.normalizeUsageScenario(input.usage_scenario);
+    const keywords = this.normalizeKeywords(input.keywords, warnings, title);
+    const usage = this.normalizeUsageScenario(input.usage_scenario, warnings);
     const keywordsText = keywords.join(", ");
 
     const existing = this.db
@@ -709,7 +748,11 @@ export class MemoryStore {
       category,
       source,
       title,
-      message: `created long-term memory id=${id} in ${scopeKind} scope (category=${category}, source=${source})`,
+      message: withAdjustments(
+        `created long-term memory id=${id} in ${scopeKind} scope (category=${category}, source=${source})`,
+        warnings,
+      ),
+      warnings,
       memory: this.rowToMemory(row),
     };
   }
@@ -729,29 +772,36 @@ export class MemoryStore {
         `memory id=${row.id} belongs to another workspace scope and cannot be modified from here`,
       );
     }
-    const reqSource = input.source == null ? "auto" : String(input.source);
-    if (reqSource !== "user" && reqSource !== "auto") {
+    const warnings = [];
+    const reqSource = normalizeSourceInput(input.source);
+    if (reqSource !== null && reqSource !== "user" && reqSource !== "auto") {
       throw new MemoryError('source must be "user" or "auto"');
     }
-    if (row.source === "user" && reqSource !== "user") {
+    if (row.source === "user" && reqSource === "auto") {
       throw new MemoryError(
-        `memory id=${row.id} is user-maintained (source=user) and cannot be modified with source=auto; pass source="user" with the user's requested change`,
+        `memory id=${row.id} is user-maintained (source=user) and cannot be modified with source=auto; pass source="user" with the user's requested change, or omit source to keep its current source`,
       );
     }
     if (input.scopeKind != null) {
-      if (input.scopeKind !== "global" && input.scopeKind !== "project") {
+      const reqScope = String(input.scopeKind).trim().toLowerCase();
+      if (reqScope !== "global" && reqScope !== "project") {
         throw new MemoryError("scopeKind must be global or project");
       }
-      if (input.scopeKind !== row.scope_kind) {
+      if (reqScope !== row.scope_kind) {
         throw new MemoryError(
           "update cannot move a memory between scopes in place; to change scopeKind, read the full record, create a new memory with source=user in the target scope, and only then delete the original",
         );
       }
     }
-    if (input.category != null && String(input.category).trim() !== row.category) {
-      throw new MemoryError(
-        `category is immutable (current category=${row.category}); omit category on update`,
-      );
+    if (input.category != null && String(input.category).trim() !== "") {
+      const resolved = resolveCategory(input.category, this.mode);
+      const provided = resolved && !resolved.unsupported ? resolved.code : null;
+      if (provided !== row.category) {
+        throw new MemoryError(
+          `category is immutable (current category=${row.category}); omit category on update`,
+        );
+      }
+      if (resolved.adjusted) warnings.push(`category "${String(input.category).trim()}" normalized to "${row.category}"`);
     }
 
     const fields = [];
@@ -762,23 +812,36 @@ export class MemoryStore {
     let usageJson = row.usage_scenario;
 
     if (input.title != null) {
-      title = this.normalizeTitle(input.title);
+      title = this.normalizeTitle(input.title, warnings);
       fields.push("title = ?");
       values.push(title);
     }
-    if (input.content != null) {
-      content = this.normalizeContent(input.content);
+    let nextContent = input.content != null ? this.normalizeContent(input.content) : null;
+    if (input.append != null) {
+      const appendText = String(input.append).replace(/\r\n?/g, "\n").trim();
+      if (appendText) {
+        const base = nextContent != null ? nextContent : row.content;
+        nextContent = `${base.replace(/\s+$/, "")}\n\n${appendText}`;
+        if (nextContent.length > 20000) {
+          throw new MemoryError("content must be at most 20000 characters after append");
+        }
+      } else {
+        warnings.push("append was empty; ignored");
+      }
+    }
+    if (nextContent != null) {
+      content = nextContent;
       fields.push("content = ?");
       values.push(content);
     }
     if (input.keywords != null) {
-      const keywords = this.normalizeKeywords(input.keywords);
+      const keywords = this.normalizeKeywords(input.keywords, warnings, row.keywords, "existing keywords");
       keywordsText = keywords.join(", ");
       fields.push("keywords = ?");
       values.push(keywordsText);
     }
     if (input.usage_scenario !== undefined) {
-      const usage = this.normalizeUsageScenario(input.usage_scenario);
+      const usage = this.normalizeUsageScenario(input.usage_scenario, warnings);
       usageJson = JSON.stringify(usage);
       fields.push("usage_scenario = ?");
       values.push(usageJson);
@@ -789,7 +852,9 @@ export class MemoryStore {
         id: row.id,
         scopeKind: row.scope_kind,
         category: row.category,
-        message: `no fields to update for id=${row.id}; nothing changed`,
+        source: row.source,
+        warnings,
+        message: withAdjustments(`no fields to update for id=${row.id}; nothing changed`, warnings),
         memory: this.rowToMemory(row),
       };
     }
@@ -816,7 +881,7 @@ export class MemoryStore {
     const searchText = buildSearchText([title, keywordsText, usage.join(" "), content]);
     fields.push("search_text = ?");
     values.push(searchText);
-    const nextSource = reqSource === "user" ? "user" : row.source;
+    const nextSource = reqSource === "user" ? "user" : reqSource === "auto" ? "auto" : row.source;
     fields.push("source = ?");
     values.push(nextSource);
     const now = nowIso();
@@ -833,10 +898,14 @@ export class MemoryStore {
       scopeKind: row.scope_kind,
       category: row.category,
       source: nextSource,
-      message: `updated long-term memory id=${row.id} (${fields
-        .filter((f) => !f.startsWith("search_text") && !f.startsWith("updated_at"))
-        .map((f) => f.split(" ")[0])
-        .join(", ")})`,
+      warnings,
+      message: withAdjustments(
+        `updated long-term memory id=${row.id} (${fields
+          .filter((f) => !f.startsWith("search_text") && !f.startsWith("updated_at"))
+          .map((f) => f.split(" ")[0])
+          .join(", ")})`,
+        warnings,
+      ),
       memory: this.rowToMemory(updated),
     };
   }
@@ -844,7 +913,14 @@ export class MemoryStore {
   deleteMemory(input = {}) {
     if (!input.id) throw new MemoryError("id is required for delete");
     const id = String(input.id);
-    const source = input.source == null ? "auto" : String(input.source);
+    const rawSource = normalizeSourceInput(input.source);
+    if (rawSource !== null && rawSource !== "user" && rawSource !== "auto") {
+      throw new MemoryError('source must be "user" or "auto"');
+    }
+    // Omitting source means "not an autonomous cleanup": explicit delete is
+    // allowed, while source="auto" (used by reflection) still respects the
+    // source=user protection.
+    const source = rawSource ?? "user";
 
     const stm = this.db.prepare(`SELECT * FROM short_term_memories WHERE id = ?`).get(id);
     if (stm) return this.deleteShortTerm(id, source);
@@ -858,7 +934,7 @@ export class MemoryStore {
     }
     if (row.source === "user" && source !== "user") {
       throw new MemoryError(
-        `memory id=${row.id} is user-maintained (source=user) and cannot be deleted with source=auto; pass source="user" with the user's requested deletion`,
+        `memory id=${row.id} is user-maintained (source=user) and cannot be deleted with source=auto; pass source="user" with the user's requested deletion, or omit source`,
       );
     }
     this._transaction(() => {

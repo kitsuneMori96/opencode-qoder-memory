@@ -7,7 +7,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 
-import { executeTool } from "../src/server.mjs";
+import { executeTool, inferUpdateAction } from "../src/server.mjs";
 import { MemoryStore } from "../src/store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -112,7 +112,12 @@ describe("MCP stdio server end-to-end", () => {
     assert.deepEqual(names, ["GetMemory", "SearchMemory", "UpdateMemory"]);
     const update = res.result.tools.find((t) => t.name === "UpdateMemory");
     assert.deepEqual(update.inputSchema.properties.action.enum, ["create", "update", "delete"]);
-    assert.ok(update.description.includes("communication_style"));
+    assert.equal(update.inputSchema.required, undefined);
+    assert.ok(Array.isArray(update.inputSchema.anyOf) && update.inputSchema.anyOf.length === 3);
+    assert.ok(update.inputSchema.properties.category.enum.includes("communication_style"));
+    assert.ok(update.inputSchema.properties.category.enum.includes("project_architecture"));
+    assert.ok(update.inputSchema.properties.append);
+    assert.match(update.description, /action can be omitted/);
   });
 
   it("creates, searches, fetches and deletes through tools/call", async () => {
@@ -204,6 +209,63 @@ describe("MCP stdio server end-to-end", () => {
     assert.match(del.result.content[0].text, /deleted long-term memory/);
   });
 
+  it("infers action, normalizes soft limits and supports append + inherited source", async () => {
+    // No action, no keywords, no category -> inferred create, minimal required fields.
+    const create = await srv.request("tools/call", {
+      name: "UpdateMemory",
+      arguments: {
+        title: "推断动作与追加测试",
+        content: "第一段。",
+        source: "user",
+      },
+    });
+    assert.equal(create.result.isError, undefined);
+    const createText = create.result.content[0].text;
+    assert.match(createText, /created long-term memory id=mem_/);
+    assert.match(createText, /derived from title/);
+    const id = /id=(mem_[0-9a-f]+)/.exec(createText)[1];
+
+    // No action, id + append -> inferred update; omitted source keeps user source.
+    const append = await srv.request("tools/call", {
+      name: "UpdateMemory",
+      arguments: { id, append: "第二段追加。" },
+    });
+    assert.equal(append.result.isError, undefined);
+    const appendText = append.result.content[0].text;
+    assert.match(appendText, /updated long-term memory/);
+    assert.match(appendText, /source: user/);
+
+    const get = await srv.request("tools/call", {
+      name: "GetMemory",
+      arguments: { titles: ["推断动作与追加测试"] },
+    });
+    assert.match(get.result.content[0].text, /第一段。\n\n第二段追加。/);
+
+    // Oversized keywords are trimmed and reported instead of rejected.
+    const soft = await srv.request("tools/call", {
+      name: "UpdateMemory",
+      arguments: { id, keywords: "a,b,c,d,e,f", append: "第三段。" },
+    });
+    assert.equal(soft.result.isError, undefined);
+    assert.match(soft.result.content[0].text, /keywords truncated to 5/);
+
+    // A bare id without action is not silently treated as delete.
+    const ambiguous = await srv.request("tools/call", {
+      name: "UpdateMemory",
+      arguments: { id },
+    });
+    assert.equal(ambiguous.result.isError, true);
+    assert.match(ambiguous.result.content[0].text, /cannot infer action/);
+
+    // Explicit delete with omitted source works on user-maintained memory.
+    const del = await srv.request("tools/call", {
+      name: "UpdateMemory",
+      arguments: { action: "delete", id },
+    });
+    assert.equal(del.result.isError, undefined);
+    assert.match(del.result.content[0].text, /deleted long-term memory/);
+  });
+
   it("returns JSON-RPC errors for unknown methods and bad JSON", async () => {
     const res = await srv.request("does/not/exist", {});
     assert.equal(res.error.code, -32601);
@@ -223,6 +285,11 @@ describe("executeTool in-process", () => {
       assert.match(bad.content[0].text, /query is required/);
       const badTitles = await executeTool(store, "GetMemory", { titles: "x" });
       assert.equal(badTitles.isError, true);
+
+      assert.equal(inferUpdateAction({ title: "t", content: "c" }), "create");
+      assert.equal(inferUpdateAction({ id: "mem_x", append: "more" }), "update");
+      assert.equal(inferUpdateAction({ id: "mem_x", action: "delete" }), "delete");
+      assert.throws(() => inferUpdateAction({ id: "mem_x" }), /cannot infer action/);
     } finally {
       store.close();
       rmSync(home, { recursive: true, force: true });

@@ -209,6 +209,43 @@ export function isKnownCategory(code, mode) {
   return CATEGORIES[c]?.modes.includes(normalizeMode(mode)) ?? false;
 }
 
+const CATEGORY_ALIASES = {
+  other: "others",
+  misc: "others",
+  miscellaneous: "others",
+  uncategorized: "others",
+};
+
+/**
+ * Resolve a user/model supplied category to a canonical code for the mode.
+ * Accepts case/space/hyphen variants ("Project Architecture" ->
+ * "project_architecture") and a few safe aliases; returns null when unknown.
+ */
+export function resolveCategory(value, mode) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const m = normalizeMode(mode);
+  const canonical = raw
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (isKnownCategory(raw, m)) return { code: raw, adjusted: false };
+  if (isKnownCategory(canonical, m)) return { code: canonical, adjusted: canonical !== raw };
+  const alias = CATEGORY_ALIASES[canonical];
+  if (alias && isKnownCategory(alias, m)) return { code: alias, adjusted: true };
+  // A mode-restricted category (e.g. development_* under general mode) is
+  // accepted in its canonical spelling so the caller can decide how to fall
+  // back; callers normally downgrade unknown/unsupported codes to "others".
+  if (CATEGORIES[canonical]) return { code: canonical, adjusted: canonical !== raw, unsupported: !isKnownCategory(canonical, m) };
+  return null;
+}
+
+export function categoryCodes(mode) {
+  return listCategories(mode).map((c) => c.code);
+}
+
 export function categoryGroup(code) {
   return CATEGORIES[code]?.group ?? "others";
 }

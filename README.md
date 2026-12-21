@@ -77,21 +77,22 @@ test/              node:test 测试（store / MCP stdio 端到端 / plugin）
 - 标题必须逐字来自概览、搜索结果或注入块（去掉 `[U]` 前缀）；不要臆造或改写。
 - 未命中会返回 `<error>No memory found ...</error>` 文本（不是 `isError`），因为未命中不代表不存在，可改用 `SearchMemory`。
 
-### `UpdateMemory(action, ...)`
+### `UpdateMemory(...)`（`action` 可省略）
 
 | 字段 | 说明 |
 | --- | --- |
-| `action` | `create` / `update` / `delete` |
-| `source` | `user` / `auto`（默认 `auto`）。`source=user` 的记录拒绝被 `auto` 修改或删除；用 `user` 更新 `auto` 记录会把它提升为 `user` |
-| `id` | `update` / `delete` 必填；`update` 只接受长期记忆 id；`delete` 也接受短期摘要 id（且必须 `source=user`） |
-| `title` | `create` 必填，单行 ≤100 字符，同一 scope 内 active 标题唯一（大小写不敏感） |
+| `action` | 可选。省略时自动推断：无 `id` → `create`；有 `id` 且带 `content`/`append`/`title`/`keywords` 等 → `update`。只有 `id` 不猜删除，必须显式 `action="delete"` |
+| `source` | `user` / `auto`。`create` 缺省 `auto`；`update`/`delete` 省略时保留原记录来源（`source=user` 记录不会因省略而降级）；显式 `source="auto"` 仍拒绝修改/删除 `source=user` 记录。自动反思始终显式传 `auto` |
+| `id` | `update` / `delete` 必填；`update` 只接受长期记忆 id；`delete` 也接受短期摘要 id |
+| `title` | `create` 必填，单行；超过 100 字符自动截断（同一 scope 内 active 标题唯一，大小写不敏感） |
 | `content` | `create` 必填；`update` 时整体替换正文（≤20000 字符） |
-| `keywords` | `create` 必填，逗号分隔 ≤5 个，每个 ≤60 字符 |
-| `usage_scenario` | 可选字符串数组 0–3 条（触发场景，排除项以 `Not for:` 开头） |
-| `category` | `create` 必填且必须是当前 mode 支持的类目；**不可变**（`update` 传不同值会报错，省略即可） |
+| `append` | 可选，仅 `update`：把新文本作为新段落追加到现有正文，适合补充单条事实而不重写全文；与 `content` 同传时先替换再追加 |
+| `keywords` | `create` 可省略（缺省从标题生成），逗号分隔；超过 5 个自动截断、超长自动截断，并在结果里报告 `adjusted:`；`update` 省略时保留原值 |
+| `usage_scenario` | 可选字符串数组 0–3 条；超出自动截断 |
+| `category` | `create` 可选：`enum` 为当前 mode 支持的类目，接受大小写/空格/连字符别名（如 `Project Architecture` → `project_architecture`）；缺省或无法识别时回退 `others` 并在结果里说明；**不可变**（`update` 传不同值仍报错） |
 | `scopeKind` | `global` / `project`；默认按类目路由；仅显式用户意图时可与 `source=user` 同时传入；`update` 不能原地迁移 scope |
 
-错误以 MCP 工具结果 `isError: true` + `<error>...</error>` 文本返回，包括：同名冲突（提示改用 update 及已有 id）、类目非法/不可变、`scopeKind` 规则、`source=user` 保护、短期摘要只允许 `source=user` 删除等。
+Schema 用 `anyOf` 表达三种形态的必填字段：`create` 至少 `title + content`，`update`/`delete` 至少 `id`（删除需显式 `action`）。软限制（`keywords`/`usage_scenario`/标题长度/类目别名）由服务端归一化而不是报错；硬错误仍返回 `isError: true` + `<error>...</error>`，包括：同名冲突（提示改用 update 及已有 id）、类目不可变、`scopeKind` 规则、显式 `source="auto"` 触碰 `source=user` 记录等。
 
 ### 类目（mode=`coding`）
 
@@ -136,7 +137,7 @@ OpenCode 每次模型调用都会重新组装 `event.system` 与 `event.messages
 - 订阅 `session.execution.succeeded` / `session.execution.failed` / `session.execution.interrupted`，仅处理当前工作区目录的事件，按会话防抖（默认 20s，可用 `OPENCODE_MEMORY_REFLECT_DEBOUNCE_MS` 调整）。
 - 回合结束后读取 `ctx.session.context({ sessionID })`，取上次反思位置之后的新消息（用户/助手文本、工具调用摘要、压缩摘要）组成 transcript（上限约 18000 字符，保留首尾）。
 - 调用 LLM（优先 `OPENCODE_MEMORY_LLM_URL/MODEL` 指定的 OpenAI 兼容端点；否则用 `ctx.experimental.generate.text` + `ctx.model.default()`，或 `OPENCODE_MEMORY_REFLECT_MODEL=providerID/modelID` 指定模型），要求返回严格 JSON：
-  - `memories[]`：`create` / `update` 候选（非法类目自动降级为 `others`，缺 keywords 时用标题兜底；`scopeKind` 仅在 `source=user` 时透传）；
+  - `memories[]`：`create` / `update` 候选（支持 `append` 局部追加；非法类目自动降级为 `others`，缺 keywords 时用标题兜底；`scopeKind` 仅在 `source=user` 时透传；始终显式传 `source` 以保留用户维护保护）；
   - `summary`：本轮任务摘要，写入 `short_term_memories`（在概览与搜索里以 digest 形式出现）。
 - 失败/不可用/输出不可解析时静默跳过，不影响正常对话；`session_reflections` 记录每个会话最后反思到的消息 id，避免重复处理同一段对话。
 - `OPENCODE_MEMORY_REFLECT=0` 可完全关闭自动反思（插件仍会做注入）。
@@ -198,8 +199,8 @@ node src/cli.mjs reindex
 npm test
 ```
 
-- `test/store.test.mjs`：分词/时间解析、scope 路由、标题唯一、`source=user`/类目不可变/scope 迁移保护、字段校验、精确标题读取、中英文 FTS 检索、短期摘要时间过滤、概览与 Markdown 镜像/索引、project key 归一化、`project.id` 映射跨进程共享与延迟刷新、git root + remote 兜底。
-- `test/mcp.test.mjs`：真实子进程 stdio JSON-RPC 端到端（`initialize`/`ping`/`tools/list`/`tools/call`、同名冲突、user 保护、类目不可变、删除、未知方法 `-32601`）。
+- `test/store.test.mjs`：分词/时间解析、scope 路由、标题唯一、`source=user`/类目不可变/scope 迁移保护、软限制自动归一化、`append` 追加、缺省 `source` 继承、精确标题读取、中英文 FTS 检索、短期摘要时间过滤、概览与 Markdown 镜像/索引、project key 归一化、`project.id` 映射跨进程共享与延迟刷新、git root + remote 兜底。
+- `test/mcp.test.mjs`：真实子进程 stdio JSON-RPC 端到端（`initialize`/`ping`/`tools/list` 含 `anyOf` 与类目 `enum`/`tools/call`、省略 `action` 自动推断、追加更新、软限制归一化、显式删除、同名冲突、user 保护、类目不可变、未知方法 `-32601`）。
 - `test/plugin.test.mjs`：用 OpenCode hook 真实消息形状（`role` + `content` parts）验证系统块跨请求字节级稳定、召回贴在 user 消息、新用户回合重新召回、新会话/概览刷新、自动反思写入长期记忆与短期摘要、非法类目/缺 keywords 兜底、跨目录事件忽略。
 
 ## 故障排查

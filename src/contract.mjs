@@ -2,6 +2,7 @@
 // Adapted from Qoder Memory's GetMemory / SearchMemory / UpdateMemory contract.
 
 import {
+  categoryCodes,
   categoryListText,
   GROUP_DISPLAY,
   normalizeMode,
@@ -13,7 +14,6 @@ export const SERVER_VERSION = "0.1.0";
 
 export function buildToolDefs(modeInput) {
   const mode = normalizeMode(modeInput);
-  const categories = categoryListText(mode);
   const getMemory = {
     name: "GetMemory",
     description:
@@ -72,68 +72,80 @@ export function buildToolDefs(modeInput) {
   const updateMemory = {
     name: "UpdateMemory",
     description:
-      "Create, update or delete persistent memories.\n" +
-      "- create: requires title, content, keywords and a supported category. After a normal create, stop: do not call GetMemory or update to verify, renew or merge. " +
-      "If the same title already exists in the scope, update that id instead.\n" +
-      "- update: requires id; replaces the whole content when content is provided (submit the complete revised text, preserving unaffected entries). " +
-      "Category is immutable and scope cannot be moved in place. Omit category on update.\n" +
-      "- delete: requires id (long-term or short-term id from GetMemory). Short-term records allow delete only and require source=\"user\".\n" +
-      "Write only durable information that will matter in future sessions (user preferences/corrections, decisions and their reasons, stable project facts, reusable workflow lessons). " +
-      "Never store secrets, credentials, tokens, passwords, private identifiers or raw conversation logs. " +
-      "Use source=\"user\" for clear user intent or user-confirmed changes; use source=\"auto\" (default) for autonomous notes. User-maintained records (source=user) reject auto updates/deletes. " +
-      "Omit scopeKind by default: category routes global for user profile/behavior specs and project otherwise; only explicit user scope intent may pass scopeKind together with source=\"user\".\n\n" +
-      "Categories for mode \"" +
-      mode +
-      "\":\n" +
-      categories,
+      "Create, update or delete persistent memories. action can be omitted: no id => create; id + update fields => update; delete must be explicit (action=\"delete\").\n" +
+      'Examples: create {"title":"...","content":"...","category":"project_architecture","source":"user"}; update {"id":"mem_...","append":"new fact"}; delete {"action":"delete","id":"mem_..."}.\n' +
+      "- create: title and content required; keywords optional (derived from title if omitted), category optional (closest enum code, else others). After a normal create, stop: do not verify, renew or merge. If the same title already exists, update that id instead.\n" +
+      "- update: id required; use append to add a new fact without rewriting, or content to replace the whole body (if both, content is replaced then append is added). Category is immutable and scope cannot move in place; omit category/scopeKind on update.\n" +
+      "- delete: id required (long-term or short-term from GetMemory). Short-term records allow delete only; explicit source=\"auto\" cannot delete source=user records.\n" +
+      "Write only durable information that will matter in future sessions; never store secrets, credentials, tokens, passwords, private identifiers or raw conversation logs.\n" +
+      "source: user for explicit user intent or confirmed changes; auto for autonomous notes (default on create, and required by reflection). On update/delete omit source to keep the record's current source; explicit source=\"auto\" is rejected on user-maintained records.\n" +
+      "scopeKind: omit by default; category routes user-profile/behavior specs to global and other categories to project. Only explicit user scope intent may pass scopeKind together with source=\"user\".\n" +
+      "Limits are auto-normalized: keywords trimmed to 5, usage_scenario to 3, title to 100 chars; the result reports any adjustments.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "update", "delete"], description: "create, update or delete." },
+        action: {
+          type: "string",
+          enum: ["create", "update", "delete"],
+          description:
+            "Optional. Omit when obvious: no id => create; id with content/append/title/keywords/etc. => update. Delete must be explicit: action=\"delete\" with id.",
+        },
         source: {
           type: "string",
           enum: ["user", "auto"],
           description:
-            "user or auto; default auto. Use user for explicit user intent or confirmed changes; auto for autonomous notes/repairs. User-source records reject auto updates/deletes.",
+            "user or auto. On create default auto; on update/delete omit to keep the record's current source. Explicit auto cannot modify/delete source=user records.",
         },
         id: {
           type: "string",
-          description: "Required for update/delete; copy from details or a successful creation. update accepts long-term ids only.",
+          description: "Required for update/delete; copy from results or overview. update accepts long-term ids only.",
         },
         title: {
           type: "string",
-          description:
-            "Required for create; optional on update. Short, specific, unique among active titles in the same scope (max 100 chars, one line).",
+          description: "Required on create; optional on update. Short, unique in scope, single line (max 100 chars; longer is truncated).",
         },
         content: {
           type: "string",
-          description:
-            "Required for create; optional on update (replaces the whole body with the complete revised text). Concise, self-contained, unambiguous.",
+          description: "Required on create; on update replaces the whole body (prefer append for adding one fact). Concise, self-contained.",
+        },
+        append: {
+          type: "string",
+          description: "Update only: append this text as a new paragraph to the current body, avoiding a full rewrite. With content, content is replaced first.",
         },
         keywords: {
           type: "string",
-          description:
-            "Required for create; optional on update. Comma-separated, at most 5 terms, core entities/concepts appearing verbatim in the content.",
+          description: "Optional on create (derived from title if omitted). Comma-separated, auto-trimmed to 5 terms of 60 chars; omit on update to preserve.",
         },
         usage_scenario: {
           type: "array",
           items: { type: "string" },
-          description:
-            "Optional JSON array of 0-3 retrieval triggers (action + object + situation); exclusions start with \"Not for:\". Omit to preserve, [] to clear.",
+          description: "Optional 0-3 retrieval triggers; extra items are trimmed. Omit on update to preserve, [] to clear.",
         },
         category: {
           type: "string",
-          description:
-            "Required for create: exact listed category code, or others if none fits. Omit for update/delete; category cannot change.",
+          enum: categoryCodes(mode),
+          description: "On create pick the closest code; omitted/unknown falls back to others. Omit on update/delete (category is immutable).",
         },
         scopeKind: {
           type: "string",
           enum: ["global", "project"],
-          description:
-            "Optional. Omit by default. Only with explicit user scope intent, pass global/project together with source=\"user\". Update cannot move scope in place.",
+          description: "Optional; omit by default. Only with explicit user scope intent, together with source=\"user\". Update cannot move scope in place.",
         },
       },
-      required: ["action"],
+      anyOf: [
+        {
+          required: ["title", "content"],
+          properties: { action: { const: "create" } },
+        },
+        {
+          required: ["id"],
+          properties: { action: { const: "update" } },
+        },
+        {
+          required: ["id"],
+          properties: { action: { const: "delete" } },
+        },
+      ],
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
   };
@@ -146,8 +158,8 @@ export function buildWriteGuidance(modeInput) {
   return [
     "Memory is your persistent long-term context across sessions and projects: a global scope about the user and a project scope about this workspace. Treat it as something you already know, not an external database.",
     "Reading: whenever an answer or action could depend on what the user has previously told you — their preferences, habits, environment, conventions, terminology or past decisions — and the relevant memory is not already in your context, check the overview and retrieve it (GetMemory with exact titles, or SearchMemory with one complete sentence when unsure) before deciding. Do not assume nothing is stored: overview titles are leads, and a miss does not prove absence. If a word or name could have a user-specific meaning, check before interpreting it. Use your own judgment about when memory matters; do not narrate lookups.",
-    "Writing: when the user explicitly says to remember / save / 记住 / 记下来 / 别忘了 something, you must save it in the same turn with UpdateMemory (source=\"user\"). Even without such a request, proactively save durable information in the same turn instead of waiting for reflection: lasting user preferences, corrections, constraints, decisions and their reasons, reusable lessons, and stable facts. Facts about the user (identity, aliases and terminology, devices/environment, habits, long-term goals) belong to the global scope; facts about this project/repository belong to the project scope. Do not save transient task details, obvious facts, secrets, credentials, private identifiers or raw logs. When unsure whether something is worth keeping, lean toward saving it; update the existing id instead of duplicating.",
-    `Current mode/domain: ${mode}. Use source="user" for explicit user intent or confirmed changes and source="auto" for your own notes; omit scopeKind unless the user's scope intent is explicit.`,
+    "Writing: when the user explicitly says to remember / save / 记住 / 记下来 / 别忘了 something, you must save it in the same turn with UpdateMemory (source=\"user\"). Even without such a request, proactively save durable information in the same turn instead of waiting for reflection: lasting user preferences, corrections, constraints, decisions and their reasons, reusable lessons, and stable facts. Facts about the user (identity, aliases and terminology, devices/environment, habits, long-term goals) belong to the global scope; facts about this project/repository belong to the project scope. Do not save transient task details, obvious facts, secrets, credentials, private identifiers or raw logs. When unsure whether something is worth keeping, lean toward saving it; update the existing id instead of duplicating, and prefer append when adding a fact to an existing memory.",
+    `Current mode/domain: ${mode}. Use source="user" for explicit user intent or confirmed changes and source="auto" for your own notes; omit scopeKind unless the user's scope intent is explicit. UpdateMemory can infer create/update when action is omitted (delete always needs action="delete"); omitting source on update/delete keeps the record's current source, and explicit source="auto" cannot modify user-maintained records.`,
   ].join("\n");
 }
 
