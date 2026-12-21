@@ -7,12 +7,29 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { buildContextBlock, renderOverview } from "./contract.mjs";
+import { buildContextBlock, buildRecallBlock, renderOverview } from "./contract.mjs";
 import { MemoryStore } from "./store.mjs";
+import { analyzeTokens } from "./text.mjs";
 
 const RECALL_MARK = "<!-- opencode-memory:recall -->";
 const RECALL_MAX_MEMORIES = 2;
-const RECALL_TOTAL_BUDGET = 3000;
+const RECALL_PER_MEMORY = 600;
+const RECALL_TOTAL_BUDGET = 1400;
+
+function makeSnippet(content, query, maxChars) {
+  const text = String(content ?? "").trim();
+  if (text.length <= maxChars) return text;
+  const lower = text.toLowerCase();
+  let pos = -1;
+  for (const token of analyzeTokens(query)) {
+    if (token.length < 2) continue;
+    const idx = lower.indexOf(token);
+    if (idx >= 0 && (pos < 0 || idx < pos)) pos = idx;
+  }
+  const start = pos > maxChars * 0.3 ? Math.max(0, pos - Math.floor(maxChars * 0.25)) : 0;
+  const end = Math.min(text.length, start + maxChars);
+  return `${start > 0 ? "…" : ""}${text.slice(start, end).trim()}${end < text.length ? "…" : ""}`;
+}
 
 function isDebugEnabled() {
   const raw = process.env.OPENCODE_MEMORY_DEBUG;
@@ -196,24 +213,22 @@ export default {
               st.turnKey = turnKey;
               st.turnBlock = "";
               if (userText.length >= 4 && !TRIVIAL_RE.test(userText)) {
-                const result = await store.searchMemory({ query: userText, limit: 6 });
+                const result = await store.searchMemory({ query: userText, limit: 6, titleOnly: true });
                 const selected = [];
                 const seen = new Set();
                 let chars = 0;
                 for (const m of result.memories) {
                   if (seen.has(m.id)) continue;
-                  const cost = Math.min(String(m.content ?? "").length, 1500) + 160;
+                  const snippet = makeSnippet(m.content, userText, RECALL_PER_MEMORY);
+                  const cost = snippet.length + 60;
                   if (selected.length > 0 && chars + cost > RECALL_TOTAL_BUDGET) break;
                   seen.add(m.id);
-                  selected.push(m);
+                  selected.push({ ...m, content: snippet });
                   chars += cost;
                   if (selected.length >= RECALL_MAX_MEMORIES) break;
                 }
                 if (selected.length > 0) {
-                  st.turnBlock = buildContextBlock({
-                    memories: selected,
-                    note: "Recalled memories for this message:",
-                  });
+                  st.turnBlock = buildRecallBlock(selected, { maxChars: RECALL_PER_MEMORY });
                 }
               }
             }

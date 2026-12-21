@@ -165,6 +165,16 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(event3b.system[0].text, text1);
       assert.match(recallText(event3b), /用户希望所有回复使用简体中文/);
 
+      // Content-only weak matches are not recalled; no block is attached.
+      const eventIrrelevant = {
+        sessionID: "ses_irrelevant",
+        messages: [userMsg("mi1", "动态返回模型上下文的内容要怎么优化")],
+        system: [],
+      };
+      await onContext(eventIrrelevant);
+      assert.equal(eventIrrelevant.system.length, 1);
+      assert.equal(eventIrrelevant.messages[0].content.length, 1);
+
       // A brand new session gets the overview again.
       const event4 = {
         sessionID: "ses_2",

@@ -123,33 +123,25 @@ export function renderSearchResult(result) {
   return lines.join("\n");
 }
 
-export function renderInjectedMemory(m, maxChars = 1500) {
+export function renderInjectedMemory(m, maxChars = 600) {
   const content = m.content.length > maxChars ? `${m.content.slice(0, maxChars)}…` : m.content;
-  return [
-    `### ${m.title}`,
-    `id=${m.id} | scope=${m.scope} | source=${m.source} | keywords: ${m.keywords.join(", ") || "(none)"}`,
-    content,
-  ].join("\n");
+  return `### ${m.title} [${m.id}]\n${content}`;
 }
 
-export function buildContextBlock({
-  overviewText = null,
-  memories = [],
-  note = null,
-  maxMemoryChars = 1500,
-}) {
+export function buildRecallBlock(memories = [], { maxChars = 600 } = {}) {
+  const parts = ["<recalled_memories>"];
+  for (const m of memories) {
+    parts.push(renderInjectedMemory(m, maxChars), "");
+  }
+  parts.push("</recalled_memories>");
+  return parts.join("\n");
+}
+
+export function buildContextBlock({ overviewText = null, note = null }) {
   const parts = [`<opencode_memory server="${SERVER_NAME}">`];
   if (note) parts.push(note);
   if (overviewText) {
     parts.push("<memory_overview>", overviewText, "</memory_overview>");
-  }
-  if (memories.length > 0) {
-    parts.push("<recalled_memories>");
-    for (const m of memories) {
-      parts.push(renderInjectedMemory(m, maxMemoryChars));
-      parts.push("");
-    }
-    parts.push("</recalled_memories>");
   }
   parts.push("</opencode_memory>");
   return parts.join("\n");

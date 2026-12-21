@@ -74,7 +74,7 @@ test/              node:test 测试（store / MCP stdio / plugin）
 
 - **常驻系统块**：每次请求推入字节级稳定的 `<opencode_memory>` 块，只含 `<memory_overview>`（global/project 标题列表，默认每 scope 最多 40 条）。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
-- **按轮召回**：每个新用户回合用最新用户消息做 FTS 检索，最多取 2 条、每条正文截断 1500 字符，以 `<!-- opencode-memory:recall -->` 标记贴到该回合最后一条 user 消息末尾（只作用于发往模型的临时消息，不写入持久历史）；同一回合复用，不跨回合累加。
+- **按轮召回**：每个新用户回合用最新用户消息做标题/关键词限定检索（`titleOnly`，避免正文泛词误召回），最多取 2 条；每条只注入 `### 标题 [id]` + 围绕命中词的片段（截断到 600 字符），不再带 scope/source/keywords 元信息与外层包裹提示。以 `<!-- opencode-memory:recall -->` 标记贴到该回合最后一条 user 消息末尾（只作用于发往模型的临时消息，不写入持久历史）；同一回合复用，不跨回合累加。需要完整正文时模型会调用 `GetMemory`。
 - **压缩后**（`compaction` hook）重置会话注入状态。
 
 ## 存储与迁移
@@ -130,4 +130,4 @@ npm test
 
 - `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
 - `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数。
-- `test/plugin.test.mjs`：系统块字节级稳定、按轮召回贴在 user 消息、去重、概览刷新、压缩重置。
+- `test/plugin.test.mjs`：系统块字节级稳定、按轮召回贴在 user 消息、弱相关内容不召回、去重、概览刷新、压缩重置。
