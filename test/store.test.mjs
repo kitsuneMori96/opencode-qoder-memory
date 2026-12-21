@@ -165,6 +165,44 @@ describe("MemoryStore CRUD", () => {
     }
   });
 
+  it("keeps pinned memories in the overview and budgets unpinned titles", () => {
+    const budgetHome = tempDir("ocmem-budget-");
+    const limited = new MemoryStore({
+      home: budgetHome,
+      projectDir: path.join(budgetHome, "proj"),
+      env: { OPENCODE_MEMORY_OVERVIEW_BUDGET: "30" },
+    });
+    try {
+      const pinned = limited.createMemory({
+        title: "始终显示的规则",
+        content: "规则正文。",
+        keywords: "规则",
+        scope: "global",
+        pinned: true,
+      });
+      assert.equal(pinned.memory.pinned, true);
+      for (let i = 0; i < 6; i += 1) {
+        limited.createMemory({
+          title: `参考资料${i}号`,
+          content: `参考资料正文${i}。`,
+          keywords: "资料",
+          scope: "global",
+        });
+      }
+      const ov = limited.getOverview();
+      assert.ok(ov.global.some((m) => m.title === "始终显示的规则"));
+      assert.ok(ov.global.length >= 1 && ov.global.length < 7);
+      assert.equal(ov.truncated, true);
+      // Unpinning removes the exemption.
+      limited.updateMemory({ id: pinned.id, pinned: false });
+      const ov2 = limited.getOverview();
+      assert.ok(ov2.global.every((m) => m.pinned === false));
+    } finally {
+      limited.close();
+      rmSync(budgetHome, { recursive: true, force: true });
+    }
+  });
+
   it("truncates the overview to the configured limit", () => {
     const limitedHome = tempDir("ocmem-limit-");
     const limited = new MemoryStore({

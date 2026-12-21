@@ -10,13 +10,15 @@
 
 `memories` 表只保留：
 
-`id / scope(global|project) / scope_key / title / content / keywords / source(user|auto) / search_text / created_at / updated_at`
+`id / scope(global|project) / scope_key / title / content / keywords / source(user|auto) / pinned / search_text / created_at / updated_at`
+
+`pinned=1` 表示「规则/偏好」类记忆，始终进入概览；参考资料保持 0。
 
 `kv` 表仅存概览版本号。
 
 - `GetMemory(titles)`：按精确标题读取正文（大小写不敏感，1–5 个）。
 - `SearchMemory(query)`：一句完整的主题描述。查询先过滤问句虚词（`怎么/什么/如何/怎么办` 等）与孤立单字，避免「记忆怎么写」这类标题被问句误命中；FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；仅当没有字段命中时才用正文结果，并裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；默认返回最多 3 条正文。
-- `SaveMemory(id?, title, content, keywords?, scope?, source?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`。
+- `SaveMemory(id?, title, content, keywords?, scope?, source?, pinned?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`；`pinned=true` 表示始终出现在概览。
 - `DeleteMemory(id)`：按 id 删除。提示词约束只在用户要求或记录明确过时/冲突时使用。
 
 不再包含：类目体系、`usage_scenario`、短期摘要、`session_reflections`、embeddings / 向量检索、自动 Markdown 镜像、自动反思 LLM、`UpdateMemory` 的 `action/append` 分支、`source=user` 写入保护状态机。
@@ -67,12 +69,12 @@ test/              node:test 测试（store / MCP stdio / plugin）
 ## 固定提示词
 
 - `instructions` 仅一句（87 字符）：告知模型有持久记忆系统及其 global/project 划分，读写方式由工具描述自然表达。
-- 四个工具 schema 合计约 0.90k 字符：去掉 annotations、`maxItems`、`anyOf` 与参数级 description，必要约束（按 id 更新、默认 scope/source）压进一句工具描述。
-- 固定开销合计约 0.98k 字符（测试预算上限 1,000）；加上真实记忆库的 `<memory_overview>` 系统块（完整标题列表约 1.6k），对话起始固定注入约 2.6k 字符。
+- 四个工具 schema 合计约 0.95k 字符：去掉 annotations、`maxItems`、`anyOf` 与参数级 description，必要约束（按 id 更新、默认 scope/source、pinned）压进一句工具描述。
+- 固定开销合计约 1.03k 字符（测试预算上限 1,100）；加上 `<memory_overview>` 系统块（默认预算 1,600 字符），对话起始固定注入约 2.6k 字符，且不随记忆数量无限增长。
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表，默认每 scope 最多 100 条（真实库 80 条 global + 7 条 project 全量列出约 1.5k 字符），不再把较旧的规则类记忆藏在截断之后；不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按更新时间填满预算，展示不下的由 `SearchMemory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
 - **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）时进入上下文。
 - **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
@@ -101,7 +103,8 @@ test/              node:test 测试（store / MCP stdio / plugin）
 | `OPENCODE_MEMORY_DATABASE_PATH` | `<home>/memory.db` | DB 路径覆盖 |
 | `OPENCODE_MEMORY_PROJECT` | `process.cwd()`（插件用 `ctx.location.directory`） | project scope 对应目录 |
 | `OPENCODE_MEMORY_PROJECT_KEY` | 空 | 直接指定 project scope key |
-| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `100` | 每个 scope 概览最多列出的条数 |
+| `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `100` | 每个 scope 概览最多列出的非 pinned 条数 |
+| `OPENCODE_MEMORY_OVERVIEW_BUDGET` | `1600` | 概览标题的字符预算（pinned 条目不占预算） |
 | `OPENCODE_MEMORY_DEBUG` | 关 | 插件把调试日志写入 `<home>/debug.log` |
 | `OPENCODE_MEMORY_DEBUG_FILE` | `<home>/debug.log` | 调试日志路径 |
 | `OPENCODE_MEMORY_INJECT` | `1` | 插件是否注入上下文 |

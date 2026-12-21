@@ -26,7 +26,7 @@ export function buildToolDefs() {
 
   const saveMemory = {
     name: "SaveMemory",
-    description: "Create (title+content), or update by id. scope default project, source default auto. No secrets/logs.",
+    description: "Create (title+content), or update by id. pinned=always shown; scope default project, source default auto. No secrets/logs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -36,6 +36,7 @@ export function buildToolDefs() {
         keywords: { type: "string" },
         scope: { type: "string", enum: ["global", "project"] },
         source: { type: "string", enum: ["user", "auto"] },
+        pinned: { type: "boolean" },
       },
     },
   };

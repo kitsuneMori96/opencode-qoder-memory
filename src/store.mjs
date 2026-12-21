@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS ${name} (
   content TEXT NOT NULL,
   keywords TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'auto' CHECK(source IN ('user','auto')),
+  pinned INTEGER NOT NULL DEFAULT 0,
   search_text TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -252,6 +253,8 @@ export class MemoryStore {
     this._explicitProjectKey = options.projectKey || env.OPENCODE_MEMORY_PROJECT_KEY || null;
     const limit = Number(env.OPENCODE_MEMORY_OVERVIEW_LIMIT ?? 100);
     this.overviewLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 100;
+    const budget = Number(env.OPENCODE_MEMORY_OVERVIEW_BUDGET ?? 1600);
+    this.overviewBudget = Number.isFinite(budget) && budget >= 0 ? Math.floor(budget) : 1600;
     this.migratedFromV2 = false;
     this.backupPath = null;
 
@@ -282,6 +285,17 @@ export class MemoryStore {
     this.db.exec("PRAGMA temp_store = MEMORY");
     this._migrateFromV2IfNeeded();
     this.db.exec(SCHEMA);
+    this._ensurePinnedColumn();
+  }
+
+  _ensurePinnedColumn() {
+    const cols = this.db
+      .prepare("PRAGMA table_info(memories)")
+      .all()
+      .map((r) => r.name);
+    if (!cols.includes("pinned")) {
+      this.db.exec("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   _hasTable(name) {
@@ -548,6 +562,11 @@ export class MemoryStore {
     return source;
   }
 
+  normalizePinned(value) {
+    if (value == null) return null;
+    return value === true || value === 1 || value === "1" || value === "true" ? 1 : 0;
+  }
+
   // ---------------------------------------------------------------------------
   // CRUD
   // ---------------------------------------------------------------------------
@@ -555,6 +574,7 @@ export class MemoryStore {
   createMemory(input = {}) {
     const warnings = [];
     const source = this.normalizeSource(input.source) ?? "auto";
+    const pinned = this.normalizePinned(input.pinned) ?? 0;
     const scope = this.normalizeScope(input.scope) ?? "project";
     const scopeKey = scope === "global" ? "" : this.projectKey;
     const title = this.normalizeTitle(input.title, warnings);
@@ -577,10 +597,10 @@ export class MemoryStore {
     this._bumpOverviewVersion();
     this.db
       .prepare(
-        `INSERT INTO memories (id, scope, scope_key, title, content, keywords, source, search_text, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO memories (id, scope, scope_key, title, content, keywords, source, pinned, search_text, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, scope, scopeKey, title, content, keywordsText, source, searchText, now, now);
+      .run(id, scope, scopeKey, title, content, keywordsText, source, pinned, searchText, now, now);
     const row = this.getMemoryRow(id);
     const adjusted = warnings.length ? ` (adjusted: ${warnings.join("; ")})` : "";
     return {
@@ -633,6 +653,11 @@ export class MemoryStore {
     if (reqSource && reqSource !== row.source) {
       fields.push("source = ?");
       values.push(reqSource);
+    }
+    const reqPinned = this.normalizePinned(input.pinned);
+    if (reqPinned != null && reqPinned !== row.pinned) {
+      fields.push("pinned = ?");
+      values.push(reqPinned);
     }
     if (fields.length === 0) {
       return {
@@ -700,6 +725,7 @@ export class MemoryStore {
       keywords: splitKeywords(row.keywords),
       keywordsText: row.keywords,
       source: row.source,
+      pinned: !!row.pinned,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -814,6 +840,7 @@ export class MemoryStore {
 
   getOverview() {
     const limit = this.overviewLimit;
+    const budget = this.overviewBudget;
     const counts = this.db
       .prepare(
         `SELECT scope, COUNT(*) AS c FROM memories WHERE (${this._scopeClause()}) GROUP BY scope`,
@@ -822,16 +849,46 @@ export class MemoryStore {
     const countMap = Object.fromEntries(counts.map((r) => [r.scope, Number(r.c)]));
     const globalCount = countMap.global ?? 0;
     const projectCount = countMap.project ?? 0;
-    const fetch = (scope, scopeKey) =>
+    const allRows = (scope, scopeKey) =>
       this.db
         .prepare(
-          `SELECT id, scope, title, source, updated_at FROM memories
-           WHERE scope = ? AND scope_key = ? ORDER BY updated_at DESC, title LIMIT ?`,
+          `SELECT id, scope, title, source, pinned, updated_at FROM memories
+           WHERE scope = ? AND scope_key = ? ORDER BY pinned DESC, updated_at DESC, title`,
         )
-        .all(scope, scopeKey, limit)
-        .map((r) => ({ id: r.id, scope: r.scope, title: r.title, source: r.source, updatedAt: r.updated_at }));
-    const global = fetch("global", "");
-    const project = fetch("project", this.projectKey);
+        .all(scope, scopeKey)
+        .map((r) => ({
+          id: r.id,
+          scope: r.scope,
+          title: r.title,
+          source: r.source,
+          pinned: !!r.pinned,
+          updatedAt: r.updated_at,
+        }));
+    const pick = (rows, cap) => {
+      const out = [];
+      let used = 0;
+      for (const row of rows) {
+        const cost = row.title.length + 3;
+        // Pinned rules/preferences are always shown and exempt from the budget.
+        if (row.pinned) {
+          out.push(row);
+          used += cost;
+          continue;
+        }
+        if (out.length >= limit) continue;
+        if (used + cost > cap) continue;
+        out.push(row);
+        used += cost;
+      }
+      return { items: out, used };
+    };
+    const projectRows = allRows("project", this.projectKey);
+    const projectCap = Math.floor(budget * 0.35);
+    const projectPicked = pick(projectRows, projectCap);
+    const globalRows = allRows("global", "");
+    const globalPicked = pick(globalRows, Math.max(0, budget - projectPicked.used));
+    const global = globalPicked.items;
+    const project = projectPicked.items;
     return {
       projectDir: this.projectDir,
       total: globalCount + projectCount,
