@@ -96,16 +96,8 @@ export function buildToolDefs() {
   return [getMemory, searchMemory, saveMemory, deleteMemory];
 }
 
-export function buildWriteGuidance() {
-  return [
-    "Memory: global = about the user, project = this workspace. Treat it as known; don't narrate lookups.",
-    'Read with GetMemory/SearchMemory when prior preferences, environment, terminology or decisions may matter; a miss doesn\'t prove absence.',
-    'On remember/save/记住/记下来/别忘了, call SaveMemory this turn with source="user". Else proactively save durable preferences, corrections, decisions, reasons, lessons and stable facts; no transient details, secrets or raw logs. User facts go global; repo facts go project. Update existing ids; delete only when asked or clearly stale.',
-  ].join("\n");
-}
-
 export function buildInstructions() {
-  return buildWriteGuidance();
+  return "You have a persistent memory system: global = about the user, project = this workspace.";
 }
 
 export function renderOverview(store, overview) {
