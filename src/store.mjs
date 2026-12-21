@@ -17,7 +17,14 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-import { analyzeTokens, buildMatchQuery, buildSearchText, oneLine, splitKeywords } from "./text.mjs";
+import {
+  analyzeQueryTokens,
+  analyzeTokens,
+  buildMatchQuery,
+  buildSearchText,
+  oneLine,
+  splitKeywords,
+} from "./text.mjs";
 
 export class MemoryError extends Error {
   constructor(message, code = "MEMORY_ERROR") {
@@ -717,13 +724,24 @@ export class MemoryStore {
     const stmt = this.db.prepare(
       `SELECT * FROM memories WHERE lower(title) = lower(?) AND (${this._scopeClause()})`,
     );
+    const titleKey = (value) => String(value ?? "").normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+    let readableRows = null;
+    const findByNormalizedTitle = (title) => {
+      const key = titleKey(title);
+      if (!readableRows) {
+        readableRows = this.db
+          .prepare(`SELECT * FROM memories WHERE (${this._scopeClause()})`)
+          .all(this.projectKey);
+      }
+      return readableRows.find((row) => titleKey(row.title) === key) ?? null;
+    };
     const seen = new Set();
     for (const title of clean) {
-      const row = stmt.get(title, this.projectKey);
+      const row = stmt.get(title, this.projectKey) ?? findByNormalizedTitle(title);
       if (row && !seen.has(row.id)) {
         seen.add(row.id);
         memories.push(this.rowToMemory(row));
-      } else if (!row) {
+      } else if (!row && !missing.includes(title)) {
         missing.push(title);
       }
     }
@@ -733,8 +751,8 @@ export class MemoryStore {
   async searchMemory(input = {}) {
     const query = String(input.query ?? "").trim();
     if (!query) throw new MemoryError("query is required");
-    const limitRaw = Number(input.limit ?? 5);
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 5;
+    const limitRaw = Number(input.limit ?? 3);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 3;
     const match = buildMatchQuery(query);
     if (!match) return { query, memories: [] };
     const candidates = this.db
@@ -745,7 +763,7 @@ export class MemoryStore {
          ORDER BY score LIMIT ?`,
       )
       .all(match, this.projectKey, Math.max(limit * 8, 40));
-    const queryTokens = new Set(analyzeTokens(query));
+    const queryTokens = new Set(analyzeQueryTokens(query));
     const scored = candidates.map((row) => {
       const titleTokens = new Set(analyzeTokens(row.title));
       const keywordTokens = new Set(analyzeTokens(row.keywords));

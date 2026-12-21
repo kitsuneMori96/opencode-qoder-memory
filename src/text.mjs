@@ -57,10 +57,29 @@ export function buildSearchText(parts) {
   return analyzeTokens(parts.filter(Boolean).join(" \n ")).join(" ");
 }
 
+// Filler tokens that appear in question-style queries but rarely identify a
+// memory topic. Matching them causes unrelated titles (e.g. "记忆怎么写")
+// to outrank the real answer.
+const STOP_TOKENS = new Set([
+  "怎么", "什么", "如何", "怎样", "为什么", "可以", "这个", "那个", "一个", "我们", "你们", "他们",
+  "是否", "没有", "不是", "就是", "还是", "或者", "以及", "因为", "所以", "然后", "现在", "时候",
+  "东西", "问题", "办法", "情况", "内容", "一下", "一些", "需要", "应该", "能够", "不能", "不要",
+  "哪里", "哪个", "多少", "怎么办", "怎么样",
+  "the", "a", "an", "is", "are", "was", "were", "to", "of", "in", "on", "for", "and", "or",
+  "with", "how", "what", "why", "when", "where", "which", "do", "does", "did", "i", "my", "me",
+  "you", "your", "it", "this", "that", "can", "should", "about", "before", "after",
+]);
+
+export function analyzeQueryTokens(input) {
+  const tokens = analyzeTokens(input);
+  const filtered = tokens.filter((t) => !STOP_TOKENS.has(t) && !(t.length === 1 && isCjk(t)));
+  return filtered.length > 0 ? filtered : tokens;
+}
+
 export function buildMatchQuery(query) {
   const seen = new Set();
   const out = [];
-  for (const t of analyzeTokens(query)) {
+  for (const t of analyzeQueryTokens(query)) {
     if (!seen.has(t)) {
       seen.add(t);
       out.push(t);

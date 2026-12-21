@@ -127,9 +127,15 @@ describe("MemoryStore CRUD", () => {
       content: "Always version APIs.",
       keywords: "api, versioning",
     });
-    const res = store.getMemoriesByTitles(["api design rules", "不存在"]);
-    assert.equal(res.memories.length, 1);
+    store.createMemory({
+      title: "Tailscale（Android/手机）",
+      content: "无线调试。",
+      scope: "global",
+    });
+    const res = store.getMemoriesByTitles(["api design rules", "tailscale(android/手机)", "不存在", "不存在"]);
+    assert.equal(res.memories.length, 2);
     assert.equal(res.memories[0].id, a.id);
+    assert.ok(res.memories.some((m) => m.title === "Tailscale（Android/手机）"));
     assert.deepEqual(res.missing, ["不存在"]);
   });
 
@@ -212,6 +218,12 @@ describe("MemoryStore CRUD", () => {
     const ranked = await store.searchMemory({ query: "部署前先关旧服务" });
     assert.equal(ranked.memories[0].title, "部署前置检查");
     assert.ok(!ranked.memories.some((m) => m.title === "随手记录"));
+    // Question filler words ("怎么") must not make "记忆怎么写" outrank a download memory.
+    store.createMemory({ title: "记忆怎么写", content: "写规则和触发场景。", scope: "global" });
+    store.createMemory({ title: "下载慢立即换通道", content: "换镜像或代理。", scope: "global" });
+    const howto = await store.searchMemory({ query: "下载很慢怎么办" });
+    assert.equal(howto.memories[0].title, "下载慢立即换通道");
+    assert.ok(!howto.memories.some((m) => m.title === "记忆怎么写"));
     let none = await store.searchMemory({ query: "" }).catch((err) => err);
     assert.ok(none instanceof MemoryError);
   });
