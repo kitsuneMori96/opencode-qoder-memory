@@ -98,20 +98,14 @@ export function buildToolDefs() {
 
 export function buildWriteGuidance() {
   return [
-    "Persistent memory spans sessions as global (about the user) and project (this workspace) scopes. Treat it as something you already know, not an external database; do not narrate lookups.",
-    "Read: when an answer or action may depend on what the user previously told you (preferences, habits, environment, terminology, past decisions), check the overview and use GetMemory or SearchMemory before deciding. Titles are leads; a miss does not prove absence.",
-    'Write: when the user says remember / save / 记住 / 记下来 / 别忘了, call SaveMemory this turn with source="user". Otherwise proactively save durable preferences, corrections, decisions and reasons, reusable lessons and stable facts; skip transient details, obvious facts, secrets and raw logs. User facts go global; repository facts go project. Prefer updating an existing id over duplicating. Delete only when the user asks or a memory is clearly outdated or contradicted.',
+    "Memory: global = about the user, project = this workspace. Treat it as known; don't narrate lookups.",
+    'Read with GetMemory/SearchMemory when prior preferences, environment, terminology or decisions may matter; a miss doesn\'t prove absence.',
+    'On remember/save/记住/记下来/别忘了, call SaveMemory this turn with source="user". Else proactively save durable preferences, corrections, decisions, reasons, lessons and stable facts; no transient details, secrets or raw logs. User facts go global; repo facts go project. Update existing ids; delete only when asked or clearly stale.',
   ].join("\n");
 }
 
 export function buildInstructions() {
-  return [
-    `Persistent memory is provided by the local MCP server "${SERVER_NAME}" (tools: GetMemory, SearchMemory, SaveMemory, DeleteMemory; Code Mode: tools.memory.*).`,
-    "",
-    buildWriteGuidance(),
-    "",
-    "The memory overview is injected automatically when the OpenCode memory plugin is active; if absent, call SearchMemory to discover memories.",
-  ].join("\n");
+  return buildWriteGuidance();
 }
 
 export function renderOverview(store, overview) {

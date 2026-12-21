@@ -97,7 +97,7 @@ describe("MCP stdio server end-to-end", () => {
     assert.equal(res.result.serverInfo.name, "opencode-memory");
     assert.equal(res.result.capabilities.tools.listChanged, false);
     assert.match(res.result.instructions, /SaveMemory/);
-    assert.match(res.result.instructions, /DeleteMemory/);
+    assert.match(res.result.instructions, /source="user"/);
     assert.doesNotMatch(res.result.instructions, /<memory_overview>/);
     srv.notify("notifications/initialized", {});
     const pong = await srv.request("ping", {});
@@ -205,7 +205,7 @@ describe("fixed prompt budget", () => {
     const instructions = buildInstructions();
     const tools = buildToolDefs().map((t) => JSON.stringify(t)).join("");
     const total = instructions.length + tools.length;
-    assert.ok(total < 4500, `fixed memory prompt grew to ${total} chars`);
+    assert.ok(total < 3000, `fixed memory prompt grew to ${total} chars`);
   });
 });
 
