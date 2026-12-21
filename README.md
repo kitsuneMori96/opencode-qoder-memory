@@ -80,6 +80,19 @@ test/              node:test 测试（store / MCP stdio / plugin）
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
 - **压缩后**（`compaction` hook）重置会话注入状态。
 
+## 整理子代理（memory-curator）
+
+日常 MCP 的 `instructions`、工具 schema 与概览注入**不包含**整理提示词。整理提示词单独放在 `agents/memory-curator.md`，作为 OpenCode 的 global subagent 使用：
+
+```bash
+mkdir -p ~/.config/opencode/agents
+cp agents/memory-curator.md ~/.config/opencode/agents/memory-curator.md
+```
+
+- 它是 `mode: subagent` 的独立代理，主模型通过 subagent 目录看到其 `description`；当 `<memory_overview>` 被截断、隐藏条目过多、pinned 膨胀或怀疑记忆过时/重复时才派出。
+- 子代理在干净的子会话中独立工作：用 CLI `list` / `export` 清点全量记忆（含 `pinned` 字段），用 MCP 工具读写；按「合并优先、删除谨慎、`source=user` 不削弱、核实后再改」的规则整理，并输出改动清单与待确认项。
+- 禁止修改数据库文件、源码、配置与项目文件；每轮最多改动约 20 条。
+
 ## 存储与迁移
 
 - 默认根目录：`~/.local/share/opencode/memory`（`OPENCODE_MEMORY_HOME` 覆盖）。

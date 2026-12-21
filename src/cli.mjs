@@ -86,6 +86,7 @@ function exportMarkdown(store, outDir) {
         `id: ${m.id}`,
         `scope: ${m.scope}`,
         `source: ${m.source}`,
+        `pinned: ${m.pinned}`,
         `keywords: ${m.keywords.join(", ")}`,
         `updated: ${m.updatedAt}`,
         "---",
@@ -129,7 +130,7 @@ async function main() {
       case "list": {
         const rows = store.listMemories();
         for (const m of rows) {
-          console.log(`${m.id}  [${m.scope}]  (${m.source})  ${m.title}`);
+          console.log(`${m.id}  [${m.scope}]  (${m.source})${m.pinned ? "  (pinned)" : ""}  ${m.title}`);
         }
         if (rows.length === 0) console.log("(no memories)");
         break;
