@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { renderOverview } from "../src/contract.mjs";
 import { MemoryError, MemoryStore, normalizeProjectKey } from "../src/store.mjs";
 import { analyzeTokens } from "../src/text.mjs";
 
@@ -170,7 +171,7 @@ describe("MemoryStore CRUD", () => {
     const limited = new MemoryStore({
       home: budgetHome,
       projectDir: path.join(budgetHome, "proj"),
-      env: { OPENCODE_MEMORY_OVERVIEW_BUDGET: "30" },
+      env: { OPENCODE_MEMORY_OVERVIEW_BUDGET: "30", OPENCODE_MEMORY_TIDY_HIDDEN: "1" },
     });
     try {
       const pinned = limited.createMemory({
@@ -193,6 +194,8 @@ describe("MemoryStore CRUD", () => {
       assert.ok(ov.global.some((m) => m.title === "始终显示的规则"));
       assert.ok(ov.global.length >= 1 && ov.global.length < 7);
       assert.equal(ov.truncated, true);
+      // Only when the overview actually overflows does the tidy hint appear.
+      assert.match(renderOverview(limited, ov), /spawn memory-curator subagent to tidy/);
       // Unpinning removes the exemption.
       limited.updateMemory({ id: pinned.id, pinned: false });
       const ov2 = limited.getOverview();

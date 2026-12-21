@@ -70,6 +70,12 @@ export function renderOverview(store, overview) {
   };
   renderScope("Global", overview.global, overview.scopeCounts.global);
   renderScope("Project", overview.project, overview.scopeCounts.project);
+  if (overview.tidy) {
+    const parts = [];
+    if (overview.tidy.hidden) parts.push(`${overview.tidy.hidden} hidden`);
+    if (overview.tidy.pinnedGlobal) parts.push(`${overview.tidy.pinnedGlobal} pinned global`);
+    lines.push("", `Note: ${parts.join(", ")}; spawn memory-curator subagent to tidy.`);
+  }
   return lines.join("\n");
 }
 

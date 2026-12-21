@@ -255,6 +255,10 @@ export class MemoryStore {
     this.overviewLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 100;
     const budget = Number(env.OPENCODE_MEMORY_OVERVIEW_BUDGET ?? 1600);
     this.overviewBudget = Number.isFinite(budget) && budget >= 0 ? Math.floor(budget) : 1600;
+    const tidyHidden = Number(env.OPENCODE_MEMORY_TIDY_HIDDEN ?? 20);
+    this.tidyHidden = Number.isFinite(tidyHidden) && tidyHidden > 0 ? Math.floor(tidyHidden) : 20;
+    const tidyPinned = Number(env.OPENCODE_MEMORY_TIDY_PINNED ?? 50);
+    this.tidyPinned = Number.isFinite(tidyPinned) && tidyPinned > 0 ? Math.floor(tidyPinned) : 50;
     this.migratedFromV2 = false;
     this.backupPath = null;
 
@@ -889,14 +893,23 @@ export class MemoryStore {
     const globalPicked = pick(globalRows, Math.max(0, budget - projectPicked.used));
     const global = globalPicked.items;
     const project = projectPicked.items;
+    const included = global.length + project.length;
+    const hidden = globalCount + projectCount - included;
+    const pinnedGlobal = globalRows.filter((r) => r.pinned).length;
+    const tidy = {
+      hidden: hidden >= this.tidyHidden ? hidden : 0,
+      pinnedGlobal: pinnedGlobal > this.tidyPinned ? pinnedGlobal : 0,
+    };
     return {
       projectDir: this.projectDir,
       total: globalCount + projectCount,
       scopeCounts: { global: globalCount, project: projectCount },
       global,
       project,
-      included: global.length + project.length,
+      included,
       truncated: globalCount > global.length || projectCount > project.length,
+      pinned: { global: pinnedGlobal, project: projectRows.filter((r) => r.pinned).length },
+      tidy: tidy.hidden || tidy.pinnedGlobal ? tidy : null,
     };
   }
 

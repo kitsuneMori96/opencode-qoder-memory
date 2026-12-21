@@ -89,6 +89,7 @@ describe("OpenCode plugin: context injection", () => {
       assert.match(text1, /Global \(1\):/);
       assert.match(text1, /Project \(1\):/);
       assert.doesNotMatch(text1, /opencode_memory server/);
+      assert.doesNotMatch(text1, /memory-curator/);
       // Nothing is appended to user messages.
       assert.equal(event1.messages[0].content.length, 1);
       assert.equal(event1.messages[0].content[0].text, "以后回答请用中文，简洁一点");

@@ -89,7 +89,7 @@ mkdir -p ~/.config/opencode/agents
 cp agents/memory-curator.md ~/.config/opencode/agents/memory-curator.md
 ```
 
-- 它是 `mode: subagent` 的独立代理，主模型通过 subagent 目录看到其 `description`；当 `<memory_overview>` 被截断、隐藏条目过多、pinned 膨胀或怀疑记忆过时/重复时才派出。
+- 它是 `mode: subagent` 的独立代理，`description` 只说明用途，不承担触发逻辑。插件在后台检测到记忆库膨胀（概览隐藏条目 ≥ `OPENCODE_MEMORY_TIDY_HIDDEN` 默认 20，或 global pinned > `OPENCODE_MEMORY_TIDY_PINNED` 默认 50）时，才会在 `<memory_overview>` 末尾追加一行 `Note: ...; spawn memory-curator subagent to tidy.` 发给主会话；日常概览中没有这条提示。
 - 子代理在干净的子会话中独立工作：用 CLI `list` / `export` 清点全量记忆（含 `pinned` 字段），用 MCP 工具读写；按「合并优先、删除谨慎、`source=user` 不削弱、核实后再改」的规则整理，并输出改动清单与待确认项。
 - 禁止修改数据库文件、源码、配置与项目文件；每轮最多改动约 20 条。
 
@@ -118,6 +118,8 @@ cp agents/memory-curator.md ~/.config/opencode/agents/memory-curator.md
 | `OPENCODE_MEMORY_PROJECT_KEY` | 空 | 直接指定 project scope key |
 | `OPENCODE_MEMORY_OVERVIEW_LIMIT` | `100` | 每个 scope 概览最多列出的非 pinned 条数 |
 | `OPENCODE_MEMORY_OVERVIEW_BUDGET` | `1600` | 概览标题的字符预算（pinned 条目不占预算） |
+| `OPENCODE_MEMORY_TIDY_HIDDEN` | `20` | 隐藏条目达到该数量时在概览末尾提示整理 |
+| `OPENCODE_MEMORY_TIDY_PINNED` | `50` | global pinned 超过该数量时在概览末尾提示整理 |
 | `OPENCODE_MEMORY_DEBUG` | 关 | 插件把调试日志写入 `<home>/debug.log` |
 | `OPENCODE_MEMORY_DEBUG_FILE` | `<home>/debug.log` | 调试日志路径 |
 | `OPENCODE_MEMORY_INJECT` | `1` | 插件是否注入上下文 |

@@ -1,5 +1,5 @@
 ---
-description: 整理本地记忆库：合并重复、更新过时、校准 pinned、清理明显无效条目。当 <memory_overview> 显示隐藏条目过多、pinned 膨胀或怀疑记忆过时/冲突时使用。
+description: 整理本地记忆库：合并重复、更新过时、校准 pinned、清理明显无效条目。
 mode: subagent
 steps: 50
 permissions:
