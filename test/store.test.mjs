@@ -206,6 +206,26 @@ describe("MemoryStore CRUD", () => {
     }
   });
 
+  it("applies the same tidy alert to project pinned memories", () => {
+    const projectHome = tempDir("ocmem-proj-pinned-");
+    const limited = new MemoryStore({
+      home: projectHome,
+      projectDir: path.join(projectHome, "proj"),
+      env: { OPENCODE_MEMORY_TIDY_PINNED: "1" },
+    });
+    try {
+      limited.createMemory({ title: "项目规则一", content: "规则。", keywords: "规则", pinned: true });
+      limited.createMemory({ title: "项目规则二", content: "规则。", keywords: "规则", pinned: true });
+      const ov = limited.getOverview();
+      assert.equal(ov.pinned.project, 2);
+      assert.equal(ov.tidy.pinnedProject, 2);
+      assert.match(renderOverview(limited, ov), /2 pinned project; spawn memory-curator subagent to tidy/);
+    } finally {
+      limited.close();
+      rmSync(projectHome, { recursive: true, force: true });
+    }
+  });
+
   it("truncates the overview to the configured limit", () => {
     const limitedHome = tempDir("ocmem-limit-");
     const limited = new MemoryStore({

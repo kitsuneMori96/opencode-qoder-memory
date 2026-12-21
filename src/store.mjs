@@ -894,11 +894,17 @@ export class MemoryStore {
     const global = globalPicked.items;
     const project = projectPicked.items;
     const included = global.length + project.length;
-    const hidden = globalCount + projectCount - included;
+    const globalHidden = globalCount - global.length;
+    const projectHidden = projectCount - project.length;
+    const hidden = globalHidden + projectHidden;
     const pinnedGlobal = globalRows.filter((r) => r.pinned).length;
+    const pinnedProject = projectRows.filter((r) => r.pinned).length;
     const tidy = {
       hidden: hidden >= this.tidyHidden ? hidden : 0,
+      globalHidden: hidden >= this.tidyHidden ? globalHidden : 0,
+      projectHidden: hidden >= this.tidyHidden ? projectHidden : 0,
       pinnedGlobal: pinnedGlobal > this.tidyPinned ? pinnedGlobal : 0,
+      pinnedProject: pinnedProject > this.tidyPinned ? pinnedProject : 0,
     };
     return {
       projectDir: this.projectDir,
@@ -908,8 +914,8 @@ export class MemoryStore {
       project,
       included,
       truncated: globalCount > global.length || projectCount > project.length,
-      pinned: { global: pinnedGlobal, project: projectRows.filter((r) => r.pinned).length },
-      tidy: tidy.hidden || tidy.pinnedGlobal ? tidy : null,
+      pinned: { global: pinnedGlobal, project: pinnedProject },
+      tidy: tidy.hidden || tidy.pinnedGlobal || tidy.pinnedProject ? tidy : null,
     };
   }
 

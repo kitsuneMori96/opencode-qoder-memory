@@ -72,8 +72,13 @@ export function renderOverview(store, overview) {
   renderScope("Project", overview.project, overview.scopeCounts.project);
   if (overview.tidy) {
     const parts = [];
-    if (overview.tidy.hidden) parts.push(`${overview.tidy.hidden} hidden`);
+    if (overview.tidy.hidden) {
+      parts.push(
+        `${overview.tidy.hidden} hidden (${overview.tidy.globalHidden} global, ${overview.tidy.projectHidden} project)`,
+      );
+    }
     if (overview.tidy.pinnedGlobal) parts.push(`${overview.tidy.pinnedGlobal} pinned global`);
+    if (overview.tidy.pinnedProject) parts.push(`${overview.tidy.pinnedProject} pinned project`);
     lines.push("", `Note: ${parts.join(", ")}; spawn memory-curator subagent to tidy.`);
   }
   return lines.join("\n");
