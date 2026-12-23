@@ -148,6 +148,23 @@ code,
   flex: none;
 }
 
+.project-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-picker select {
+  max-width: 320px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
 .layout {
   max-width: 1500px;
   margin: 0 auto;
@@ -630,6 +647,19 @@ code,
 .project-item.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+.project-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.project-item-head .btn {
+  padding: 4px 9px;
+  font-size: 12px;
+  flex: none;
 }
 .project-item .path,
 .runtime-block .path {

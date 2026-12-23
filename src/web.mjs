@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
 
 import { renderOverview, SERVER_VERSION } from "./contract.mjs";
-import { MemoryError, MemoryStore, readProjectMapping } from "./store.mjs";
+import { MemoryError, MemoryStore, normalizeProjectKey, readProjectMapping } from "./store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, "..", "web");
@@ -250,24 +250,166 @@ function buildStats(store, overview, memories, now) {
   };
 }
 
-function buildProjects(store) {
+function projectScopeCounts(store) {
+  const counts = new Map();
+  try {
+    const rows = store.db
+      .prepare("SELECT scope_key AS key, COUNT(*) AS n FROM memories WHERE scope = 'project' GROUP BY scope_key")
+      .all();
+    for (const row of rows) counts.set(String(row.key || ""), Number(row.n || 0));
+  } catch {
+    // Counts are cosmetic; ignore if the database is unavailable.
+  }
+  return counts;
+}
+
+function listProjects(store, selectedKey, defaultStore) {
   const mapping = readProjectMapping(store.home);
-  const activeKey = store.projectKey;
-  return Object.values(mapping)
-    .filter((entry) => entry && entry.projectId)
-    .map((entry) => ({
-      projectId: entry.projectId,
-      directory: entry.directory || "",
+  const counts = projectScopeCounts(store);
+  const projects = [];
+  const seenKeys = new Set();
+  const seenIds = new Set();
+  const addProject = (entry) => {
+    if (!entry || !entry.key || seenKeys.has(entry.key)) return;
+    if (entry.projectId && seenIds.has(entry.projectId)) return;
+    seenKeys.add(entry.key);
+    if (entry.projectId) seenIds.add(entry.projectId);
+    projects.push(entry);
+  };
+  for (const entry of Object.values(mapping)) {
+    if (!entry || !entry.projectId) continue;
+    const key = `id:${entry.projectId}`;
+    addProject({
+      key,
+      projectId: String(entry.projectId),
+      directory: entry.directory || entry.canonical || "",
       canonical: entry.canonical || "",
       gitRoot: entry.gitRoot || null,
       remote: entry.remote || null,
       updatedAt: entry.updatedAt || null,
-      active: activeKey === `id:${entry.projectId}`,
+      unregistered: false,
+    });
+  }
+  for (const s of [store, defaultStore]) {
+    if (!s) continue;
+    addProject({
+      key: s.projectKey,
+      projectId: s.projectId || (s.projectKey.startsWith("id:") ? s.projectKey.slice(3) : null),
+      directory: s.projectDir || "",
+      canonical: "",
+      gitRoot: s.gitRoot || null,
+      remote: s.gitRemote || null,
+      updatedAt: null,
+      unregistered: !mapping[String(s.projectDir || "").toLowerCase().replace(/\\/g, "/")],
+    });
+  }
+  for (const [key, n] of counts) {
+    if (!key || seenKeys.has(key)) continue;
+    addProject({
+      key,
+      projectId: key.startsWith("id:") ? key.slice(3) : null,
+      directory: key,
+      canonical: "",
+      gitRoot: null,
+      remote: null,
+      updatedAt: null,
+      unregistered: true,
+    });
+  }
+  return projects
+    .map((p) => ({
+      ...p,
+      count: counts.get(p.key) ?? 0,
+      active: p.key === selectedKey,
     }))
-    .sort((a, b) => Number(b.active) - Number(a.active) || String(a.directory).localeCompare(String(b.directory)));
+    .sort(
+      (a, b) =>
+        Number(b.active) - Number(a.active) ||
+        String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) ||
+        String(a.directory).localeCompare(String(b.directory)),
+    );
 }
 
-export function buildState(store) {
+function findProjectSelection(store, raw) {
+  const value = String(raw || "").trim();
+  if (!value) return null;
+  if (value === store.projectKey) {
+    return { key: store.projectKey, directory: store.projectDir, projectId: store.projectId || null };
+  }
+  const mapping = readProjectMapping(store.home);
+  const bare = value.startsWith("id:") ? value.slice(3) : value;
+  const lowered = value.toLowerCase().replace(/\\/g, "/").replace(/\/+$/, "");
+  const dirCandidates = new Set([lowered]);
+  try {
+    dirCandidates.add(normalizeProjectKey(value));
+  } catch {
+    // keep literal candidate
+  }
+  for (const [mapKey, entry] of Object.entries(mapping)) {
+    if (!entry || !entry.projectId) continue;
+    const id = String(entry.projectId);
+    const dirs = [mapKey, entry.directory, entry.canonical, entry.gitRoot]
+      .filter(Boolean)
+      .map((v) => String(v).toLowerCase().replace(/\\/g, "/").replace(/\/+$/, ""));
+    if (value === `id:${id}` || bare === id || dirs.some((d) => dirCandidates.has(d))) {
+      return {
+        key: `id:${id}`,
+        directory: entry.directory || entry.canonical || entry.gitRoot || `id:${id}`,
+        projectId: id,
+      };
+    }
+  }
+  try {
+    const exists = store.db
+      .prepare("SELECT 1 AS ok FROM memories WHERE scope = 'project' AND scope_key = ? LIMIT 1")
+      .get(value);
+    if (exists) {
+      return {
+        key: value,
+        directory: value,
+        projectId: value.startsWith("id:") ? value.slice(3) : null,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function createProjectStorePool(defaultStore) {
+  const extras = new Map();
+  return {
+    get(selection) {
+      if (!selection || selection.key === defaultStore.projectKey) return defaultStore;
+      let s = extras.get(selection.key);
+      if (!s) {
+        s = new MemoryStore({
+          home: defaultStore.home,
+          dbPath: defaultStore.dbPath,
+          env: defaultStore.env,
+          projectDir: selection.directory || selection.key,
+          projectKey: selection.key,
+          projectId: selection.projectId || undefined,
+          registerProject: false,
+        });
+        extras.set(selection.key, s);
+      }
+      return s;
+    },
+    closeAll() {
+      for (const s of extras.values()) {
+        try {
+          s.close();
+        } catch {
+          // ignore
+        }
+      }
+      extras.clear();
+    },
+  };
+}
+
+export function buildState(store, options = {}) {
   const now = Date.now();
   const overview = store.getOverview();
   const memories = store.listMemories();
@@ -282,15 +424,17 @@ export function buildState(store) {
     truncated: overview.truncated,
     tidy: overview.tidy,
   };
+  const defaultStore = options.defaultStore || store;
   return {
     generatedAt: new Date(now).toISOString(),
     version: SERVER_VERSION,
     projectDir: store.projectDir,
     projectKey: store.projectKey,
+    defaultProjectKey: defaultStore.projectKey,
     overviewVersion,
     stats,
     memories,
-    projects: buildProjects(store),
+    projects: listProjects(store, store.projectKey, defaultStore),
     runtime,
     health: { plugin, mcp, overview: overviewHealth },
     debug: readDebugTail(store.home),
@@ -308,7 +452,9 @@ function memoryIdFromPath(pathname) {
 }
 
 export function createMemoryWebServer(store) {
-  return createServer(async (req, res) => {
+  const pool = createProjectStorePool(store);
+  const stateFor = (activeStore) => buildState(activeStore, { defaultStore: store });
+  const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
       const pathname = url.pathname;
@@ -325,8 +471,24 @@ export function createMemoryWebServer(store) {
         return;
       }
 
+      if (!pathname.startsWith("/api/")) {
+        sendText(res, 404, "not found");
+        return;
+      }
+
+      const rawProject = url.searchParams.get("project") || req.headers["x-memory-project"] || "";
+      let activeStore = store;
+      if (String(rawProject).trim()) {
+        const selection = findProjectSelection(store, rawProject);
+        if (!selection) {
+          sendJson(res, 400, { error: `unknown project: ${rawProject}` });
+          return;
+        }
+        activeStore = pool.get(selection);
+      }
+
       if (method === "GET" && pathname === "/api/state") {
-        sendJson(res, 200, buildState(store));
+        sendJson(res, 200, stateFor(activeStore));
         return;
       }
 
@@ -340,7 +502,7 @@ export function createMemoryWebServer(store) {
           return;
         }
         const body = await readJsonBody(req);
-        const result = store.createMemory({
+        const result = activeStore.createMemory({
           title: body.title,
           content: body.content,
           keywords: body.keywords,
@@ -348,7 +510,7 @@ export function createMemoryWebServer(store) {
           source: body.source,
           pinned: body.pinned,
         });
-        sendJson(res, 201, { ok: true, result, state: buildState(store) });
+        sendJson(res, 201, { ok: true, result, state: stateFor(activeStore) });
         return;
       }
 
@@ -363,7 +525,7 @@ export function createMemoryWebServer(store) {
           return;
         }
         const body = await readJsonBody(req);
-        const result = store.updateMemory({
+        const result = activeStore.updateMemory({
           id,
           title: body.title,
           content: body.content,
@@ -371,7 +533,7 @@ export function createMemoryWebServer(store) {
           source: body.source,
           pinned: body.pinned,
         });
-        sendJson(res, 200, { ok: true, result, state: buildState(store) });
+        sendJson(res, 200, { ok: true, result, state: stateFor(activeStore) });
         return;
       }
 
@@ -380,16 +542,12 @@ export function createMemoryWebServer(store) {
           sendJson(res, 403, { error: "cross-origin request rejected" });
           return;
         }
-        const result = store.deleteMemory({ id });
-        sendJson(res, 200, { ok: true, result, state: buildState(store) });
+        const result = activeStore.deleteMemory({ id });
+        sendJson(res, 200, { ok: true, result, state: stateFor(activeStore) });
         return;
       }
 
-      if (pathname.startsWith("/api/")) {
-        sendJson(res, 404, { error: "not found" });
-        return;
-      }
-      sendText(res, 404, "not found");
+      sendJson(res, 404, { error: "not found" });
     } catch (err) {
       const status = err?.statusCode || (err instanceof MemoryError ? 400 : 500);
       if (status >= 500) console.error("[opencode-memory-web]", err);
@@ -398,6 +556,8 @@ export function createMemoryWebServer(store) {
       sendJson(res, status, { error: message });
     }
   });
+  server.on("close", () => pool.closeAll());
+  return server;
 }
 
 export function startMemoryWebServer(options = {}) {

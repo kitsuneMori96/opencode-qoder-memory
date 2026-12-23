@@ -2,11 +2,40 @@
 
 const $ = (sel) => document.querySelector(sel);
 
+const PROJECT_STORAGE_KEY = "ocm.web.project";
+
+function readStoredProject() {
+  try {
+    return localStorage.getItem(PROJECT_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveStoredProject(key) {
+  try {
+    if (key) localStorage.setItem(PROJECT_STORAGE_KEY, key);
+    else localStorage.removeItem(PROJECT_STORAGE_KEY);
+  } catch {
+    // ignore storage failures (private mode etc.)
+  }
+}
+
 const state = {
   data: null,
   editing: null,
+  projectKey: readStoredProject(),
   filters: { q: "", scope: "all", source: "all", pin: "all", sort: "updated" },
 };
+
+function projectQuery() {
+  return state.projectKey ? `?project=${encodeURIComponent(state.projectKey)}` : "";
+}
+
+function samePath(a, b) {
+  const norm = (v) => String(v || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return norm(a) === norm(b);
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -99,8 +128,35 @@ function kvRow(label, valueHtml, title = "") {
   return `<dt>${esc(label)}</dt><dd${title ? ` title="${esc(title)}"` : ""}>${valueHtml}</dd>`;
 }
 
+function projectOptionLabel(p) {
+  const dir = p.directory || p.projectId || p.key;
+  const base = String(dir).replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() || dir;
+  const count = p.count ?? 0;
+  return `${base} · ${count} 条 project 记忆 · ${dir}`;
+}
+
+function renderProjectSelect() {
+  const d = state.data;
+  const select = $("#projectSelect");
+  const projects = d.projects || [];
+  const signature = `${d.projectKey}\n${projects
+    .map((p) => `${p.key}|${p.directory || ""}|${p.count ?? 0}`)
+    .join("\n")}`;
+  if (select.dataset.signature !== signature) {
+    select.innerHTML = projects
+      .map(
+        (p) =>
+          `<option value="${esc(p.key)}" title="${esc(p.directory || p.key)}">${esc(projectOptionLabel(p))}</option>`,
+      )
+      .join("");
+    select.dataset.signature = signature;
+  }
+  select.value = d.projectKey;
+}
+
 function renderHeader() {
   const d = state.data;
+  renderProjectSelect();
   $("#projectLine").textContent = `${d.projectDir}  ·  ${d.projectKey}`;
   $("#projectLine").title = d.projectDir;
   $("#updatedAt").textContent = `更新于 ${relTime(d.generatedAt)} · 每 15s 自动刷新`;
@@ -136,7 +192,7 @@ function renderHealth() {
   const pluginExtra = [
     p.lastError ? `<p class="health-error">最近错误：${esc(p.lastError)}</p>` : "",
     p.hint ? `<p class="health-hint">${esc(p.hint)}</p>` : "",
-    !p.hint && p.projectDir && p.projectDir !== d.projectDir
+    !p.hint && p.projectDir && !samePath(p.projectDir, d.projectDir)
       ? `<p class="health-hint">插件上报的项目路径：${esc(p.projectDir)}（与管理台当前项目不同）</p>`
       : "",
   ].join("");
@@ -345,11 +401,19 @@ function renderSide() {
         .map(
           (p) => `
         <div class="project-item ${p.active ? "active" : ""}">
-          <div>
-            ${p.active ? `<span class="badge blue">当前管理</span>` : `<span class="badge gray">其他项目</span>`}
-            <strong style="margin-left:6px">${esc(p.directory || p.canonical || p.projectId)}</strong>
+          <div class="project-item-head">
+            <div>
+              ${p.active ? `<span class="badge blue">当前管理</span>` : `<span class="badge gray">其他项目</span>`}
+              <strong style="margin-left:6px">${esc(p.directory || p.canonical || p.projectId)}</strong>
+            </div>
+            ${
+              p.active
+                ? ""
+                : `<button type="button" class="btn ghost" data-project="${esc(p.key)}">切换到此项目</button>`
+            }
           </div>
-          <div class="path">id: ${esc(p.projectId)}</div>
+          <div class="path">key: ${esc(p.key)}</div>
+          <div class="path">project 记忆: ${p.count ?? 0} 条</div>
           ${p.gitRoot ? `<div class="path">git: ${esc(p.gitRoot)}</div>` : ""}
           ${p.remote ? `<div class="path">remote: ${esc(p.remote)}</div>` : ""}
           ${p.updatedAt ? `<div class="path">映射更新: ${esc(fmtAbs(p.updatedAt))}</div>` : ""}
@@ -379,16 +443,40 @@ function renderAll() {
 
 function applyState(next) {
   state.data = next;
+  if (next.projectKey && state.projectKey !== next.projectKey) {
+    state.projectKey = next.projectKey;
+    saveStoredProject(state.projectKey);
+  }
   renderAll();
 }
 
 async function load(showError) {
   try {
-    const data = await api("/api/state");
+    let data;
+    try {
+      data = await api(`/api/state${projectQuery()}`);
+    } catch (err) {
+      if (state.projectKey && /unknown project/i.test(err.message || "")) {
+        state.projectKey = "";
+        saveStoredProject("");
+        data = await api("/api/state");
+      } else {
+        throw err;
+      }
+    }
     applyState(data);
   } catch (err) {
     if (showError !== false) toast(err.message || String(err), true);
   }
+}
+
+function switchProject(key) {
+  const next = String(key || "");
+  if (!next || next === state.projectKey) return;
+  state.projectKey = next;
+  saveStoredProject(next);
+  closeEditor();
+  load(true);
 }
 
 function findMemory(id) {
@@ -414,7 +502,7 @@ function openEditor(id) {
   $("#fContent").value = m?.content || "";
   $("#fMeta").textContent = m
     ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)}`
-    : "scope 创建后不可更改；新记忆默认写入当前项目的 project scope。";
+    : `scope 创建后不可更改；新记忆默认写入当前项目的 project scope（${state.data?.projectDir || "—"}）。`;
   $("#deleteBtn").classList.toggle("hidden", !m);
   $("#drawer").classList.remove("hidden");
   $("#drawerBackdrop").classList.remove("hidden");
@@ -444,13 +532,13 @@ async function saveEditor(event) {
   try {
     let res;
     if (id) {
-      res = await api(`/api/memories/${encodeURIComponent(id)}`, {
+      res = await api(`/api/memories/${encodeURIComponent(id)}${projectQuery()}`, {
         method: "PUT",
         body: JSON.stringify(payload),
       });
     } else {
       payload.scope = $("#fScope").value;
-      res = await api("/api/memories", { method: "POST", body: JSON.stringify(payload) });
+      res = await api(`/api/memories${projectQuery()}`, { method: "POST", body: JSON.stringify(payload) });
     }
     applyState(res.state);
     closeEditor();
@@ -466,7 +554,7 @@ async function togglePin(id) {
   const m = findMemory(id);
   if (!m) return;
   try {
-    const res = await api(`/api/memories/${encodeURIComponent(id)}`, {
+    const res = await api(`/api/memories/${encodeURIComponent(id)}${projectQuery()}`, {
       method: "PUT",
       body: JSON.stringify({ pinned: !m.pinned }),
     });
@@ -482,7 +570,7 @@ async function deleteMemory(id) {
   if (!m) return;
   if (!window.confirm(`确定删除「${m.title}」吗？\n此操作不可撤销。`)) return;
   try {
-    const res = await api(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const res = await api(`/api/memories/${encodeURIComponent(id)}${projectQuery()}`, { method: "DELETE" });
     applyState(res.state);
     if (state.editing === id) closeEditor();
     toast(res.result?.message || "已删除");
@@ -493,6 +581,11 @@ async function deleteMemory(id) {
 
 function bindEvents() {
   $("#refreshBtn").addEventListener("click", () => load(true));
+  $("#projectSelect").addEventListener("change", (event) => switchProject(event.target.value));
+  $("#tab-projects").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-project]");
+    if (btn) switchProject(btn.dataset.project);
+  });
   $("#newBtn").addEventListener("click", () => openEditor(null));
   $("#closeDrawer").addEventListener("click", closeEditor);
   $("#cancelBtn").addEventListener("click", closeEditor);

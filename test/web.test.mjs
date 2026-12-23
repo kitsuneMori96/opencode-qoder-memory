@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { MemoryStore } from "../src/store.mjs";
+import { MemoryStore, registerProjectMapping } from "../src/store.mjs";
 import { createMemoryWebServer } from "../src/web.mjs";
 
 function tempDir(prefix = "ocmem-web-") {
@@ -225,5 +225,56 @@ describe("management web API", () => {
     assert.equal(state.health.plugin.errors, 1);
     assert.equal(state.health.plugin.lastError, "boom");
     assert.equal(state.health.mcp.state, "stale");
+  });
+
+  it("switches project scope with the project query parameter", async () => {
+    const otherDir = tempDir("ocmem-web-proj2-");
+    const otherId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    try {
+      registerProjectMapping(home, { projectId: otherId, directory: otherDir, canonical: otherDir });
+      const otherStore = new MemoryStore({ home, projectDir: otherDir, env: {} });
+      try {
+        otherStore.createMemory({ title: "项目B记忆", content: "只在项目B。", scope: "project", source: "auto" });
+        store.createMemory({ title: "项目A记忆", content: "只在项目A。", scope: "project", source: "auto" });
+      } finally {
+        otherStore.close();
+      }
+
+      const otherKey = `id:${otherId}`;
+      let state = await (await fetch(`${web.base}/api/state?project=${encodeURIComponent(otherKey)}`)).json();
+      assert.equal(state.projectKey, otherKey);
+      assert.equal(state.defaultProjectKey, store.projectKey);
+      assert.ok(state.memories.some((m) => m.title === "项目B记忆"));
+      assert.ok(!state.memories.some((m) => m.title === "项目A记忆"));
+      const otherEntry = state.projects.find((p) => p.key === otherKey);
+      assert.equal(otherEntry.active, true);
+      assert.equal(otherEntry.count, 1);
+      assert.ok(state.projects.some((p) => p.key === store.projectKey && p.active === false));
+
+      // Directory path also resolves to the mapped project key.
+      state = await (await fetch(`${web.base}/api/state?project=${encodeURIComponent(otherDir)}`)).json();
+      assert.equal(state.projectKey, otherKey);
+
+      const created = await fetch(`${web.base}/api/memories?project=${encodeURIComponent(otherKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "项目B新记忆", content: "写入项目B。", scope: "project", source: "user" }),
+      });
+      assert.equal(created.status, 201);
+      const createdBody = await created.json();
+      assert.equal(createdBody.state.projectKey, otherKey);
+      const added = createdBody.state.memories.find((m) => m.title === "项目B新记忆");
+      assert.equal(added.scopeKey, otherKey);
+
+      const defaultState = await (await fetch(`${web.base}/api/state`)).json();
+      assert.equal(defaultState.projectKey, store.projectKey);
+      assert.ok(!defaultState.memories.some((m) => m.title === "项目B新记忆"));
+
+      const unknown = await fetch(`${web.base}/api/state?project=id:missing`);
+      assert.equal(unknown.status, 400);
+      assert.match((await unknown.json()).error, /unknown project/);
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true });
+    }
   });
 });
