@@ -16,10 +16,35 @@
         </div>
       </div>
       <div class="top-actions">
-        <label class="project-picker" title="选择要管理的项目（project scope）">
+        <div class="project-picker" id="projectPicker">
           <span class="muted small">项目</span>
-          <select id="projectSelect" aria-label="选择项目"></select>
-        </label>
+          <button
+            type="button"
+            id="projectTrigger"
+            class="project-trigger"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="projectMenu"
+            title="选择要管理的项目（project scope）"
+          >
+            <span id="projectTriggerLabel" class="project-trigger-label">加载中…</span>
+            <span class="project-trigger-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="projectMenu" class="project-menu hidden" role="dialog" aria-label="选择项目">
+            <div class="project-menu-head">
+              <input
+                id="projectSearch"
+                type="search"
+                placeholder="搜索项目名称、路径或 ID…"
+                autocomplete="off"
+                aria-label="搜索项目"
+              />
+              <span id="projectCount" class="muted small"></span>
+            </div>
+            <div id="projectList" class="project-list" role="listbox" aria-label="项目列表"></div>
+            <div class="project-menu-foot muted small">↑↓ 移动 · Enter 切换 · Esc 关闭</div>
+          </div>
+        </div>
         <span id="updatedAt" class="muted small"></span>
         <button id="refreshBtn" class="btn ghost" type="button">刷新</button>
         <button id="newBtn" class="btn primary" type="button">＋ 新建记忆</button>

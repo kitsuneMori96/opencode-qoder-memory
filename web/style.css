@@ -149,19 +149,141 @@ code,
 }
 
 .project-picker {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.project-picker select {
-  max-width: 320px;
-  padding: 6px 9px;
+.project-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 300px;
+  padding: 6px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--panel);
   color: var(--text);
   font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.project-trigger:hover,
+.project-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+.project-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-trigger-caret {
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+
+.project-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28);
+  z-index: 60;
+  overflow: hidden;
+}
+.project-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.project-menu-head input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.project-menu-head input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.project-list {
+  max-height: min(420px, 55vh);
+  overflow: auto;
+  padding: 6px;
+}
+.project-option {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.project-option:hover,
+.project-option.highlighted {
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+.project-option.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.project-option-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.project-option-name {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.project-option-dir {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.project-option-meta {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.project-menu-foot {
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.project-menu-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--muted);
   font-size: 12.5px;
 }
 
@@ -577,8 +699,8 @@ code,
 /* ---------- side ---------- */
 .side-panel {
   position: sticky;
-  top: 84px;
-  max-height: calc(100vh - 104px);
+  top: 92px;
+  max-height: calc(100vh - 140px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -611,7 +733,8 @@ code,
 .tab-pane {
   padding: 14px;
   overflow: auto;
-  min-height: 260px;
+  flex: 1;
+  min-height: 0;
 }
 
 .code-block {

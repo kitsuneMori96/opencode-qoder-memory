@@ -25,6 +25,9 @@ const state = {
   data: null,
   editing: null,
   projectKey: readStoredProject(),
+  projectOpen: false,
+  projectSearch: "",
+  projectHighlight: 0,
   filters: { q: "", scope: "all", source: "all", pin: "all", sort: "updated" },
 };
 
@@ -128,35 +131,106 @@ function kvRow(label, valueHtml, title = "") {
   return `<dt>${esc(label)}</dt><dd${title ? ` title="${esc(title)}"` : ""}>${valueHtml}</dd>`;
 }
 
-function projectOptionLabel(p) {
+function projectBaseName(p) {
   const dir = p.directory || p.projectId || p.key;
-  const base = String(dir).replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() || dir;
-  const count = p.count ?? 0;
-  return `${base} · ${count} 条 project 记忆 · ${dir}`;
+  return String(dir).replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() || dir;
 }
 
-function renderProjectSelect() {
-  const d = state.data;
-  const select = $("#projectSelect");
-  const projects = d.projects || [];
-  const signature = `${d.projectKey}\n${projects
-    .map((p) => `${p.key}|${p.directory || ""}|${p.count ?? 0}`)
-    .join("\n")}`;
-  if (select.dataset.signature !== signature) {
-    select.innerHTML = projects
-      .map(
-        (p) =>
-          `<option value="${esc(p.key)}" title="${esc(p.directory || p.key)}">${esc(projectOptionLabel(p))}</option>`,
-      )
-      .join("");
-    select.dataset.signature = signature;
+function projectTitle(p) {
+  return p.name || projectBaseName(p);
+}
+
+function filteredProjects() {
+  const projects = state.data?.projects || [];
+  const q = state.projectSearch.trim().toLowerCase();
+  if (!q) return projects;
+  return projects.filter((p) =>
+    `${p.name || ""}\n${projectTitle(p)}\n${p.directory || ""}\n${p.key || ""}\n${p.projectId || ""}`
+      .toLowerCase()
+      .includes(q),
+  );
+}
+
+function renderProjectMenu() {
+  const listEl = $("#projectList");
+  if (!state.projectOpen) return;
+  const rows = filteredProjects();
+  const total = (state.data?.projects || []).length;
+  $("#projectCount").textContent = rows.length === total ? `共 ${total} 个` : `${rows.length} / ${total} 个`;
+  if (rows.length === 0) {
+    listEl.innerHTML = `<div class="project-menu-empty">没有匹配的项目</div>`;
+    state.projectHighlight = 0;
+    return;
   }
-  select.value = d.projectKey;
+  if (state.projectHighlight >= rows.length) state.projectHighlight = rows.length - 1;
+  if (state.projectHighlight < 0) state.projectHighlight = 0;
+  listEl.innerHTML = rows
+    .map((p, index) => {
+      const count = p.count ?? 0;
+      const tags = [
+        p.active ? `<span class="badge blue">当前</span>` : "",
+        count > 0 ? `<span class="badge green">${count} 条 project 记忆</span>` : "",
+        p.archived ? `<span class="badge gray">已归档</span>` : "",
+      ].join("");
+      const last = p.lastActiveAt || p.updatedAt;
+      const meta = `${count === 0 ? "无 project 记忆" : ""}${last ? `${count === 0 ? " · " : ""}最近活动 ${relTime(last)}` : ""}`;
+      return `
+      <button
+        type="button"
+        class="project-option ${p.active ? "active" : ""} ${index === state.projectHighlight ? "highlighted" : ""}"
+        role="option"
+        aria-selected="${p.active ? "true" : "false"}"
+        data-project-key="${esc(p.key)}"
+        data-index="${index}"
+        title="${esc(p.key)}"
+      >
+        <div class="project-option-top">
+          <span class="project-option-name">${esc(projectTitle(p))}</span>
+          ${tags}
+        </div>
+        <div class="project-option-dir">${esc(p.directory || p.key)}</div>
+        ${meta ? `<div class="project-option-meta">${esc(meta)}</div>` : ""}
+      </button>`;
+    })
+    .join("");
+  listEl.querySelector(".project-option.highlighted")?.scrollIntoView({ block: "nearest" });
+}
+
+function renderProjectPicker() {
+  const d = state.data;
+  const projects = d.projects || [];
+  const current = projects.find((p) => p.active) || projects.find((p) => p.key === d.projectKey);
+  const label = current ? `${projectTitle(current)} · ${current.count ?? 0} 条` : d.projectKey;
+  const triggerLabel = $("#projectTriggerLabel");
+  triggerLabel.textContent = label;
+  $("#projectTrigger").title = current
+    ? `${projectTitle(current)}\n${current.directory || ""}\n${current.key}`
+    : d.projectKey;
+  renderProjectMenu();
+}
+
+function openProjectMenu() {
+  if (!state.data) return;
+  state.projectOpen = true;
+  state.projectHighlight = 0;
+  state.projectSearch = "";
+  $("#projectSearch").value = "";
+  $("#projectMenu").classList.remove("hidden");
+  $("#projectTrigger").setAttribute("aria-expanded", "true");
+  renderProjectMenu();
+  $("#projectSearch").focus();
+}
+
+function closeProjectMenu() {
+  if (!state.projectOpen) return;
+  state.projectOpen = false;
+  $("#projectMenu").classList.add("hidden");
+  $("#projectTrigger").setAttribute("aria-expanded", "false");
 }
 
 function renderHeader() {
   const d = state.data;
-  renderProjectSelect();
+  renderProjectPicker();
   $("#projectLine").textContent = `${d.projectDir}  ·  ${d.projectKey}`;
   $("#projectLine").title = d.projectDir;
   $("#updatedAt").textContent = `更新于 ${relTime(d.generatedAt)} · 每 15s 自动刷新`;
@@ -397,14 +471,16 @@ function renderSide() {
 
   const projects = d.projects || [];
   $("#tab-projects").innerHTML = projects.length
-    ? projects
+    ? `<p class="hint">共 ${projects.length} 个项目（来自 OpenCode 项目库与 projects.json）；切换请用顶部「项目」搜索选择器。</p>` +
+      projects
         .map(
           (p) => `
         <div class="project-item ${p.active ? "active" : ""}">
           <div class="project-item-head">
             <div>
               ${p.active ? `<span class="badge blue">当前管理</span>` : `<span class="badge gray">其他项目</span>`}
-              <strong style="margin-left:6px">${esc(p.directory || p.canonical || p.projectId)}</strong>
+              ${p.archived ? `<span class="badge gray">已归档</span>` : ""}
+              <strong style="margin-left:6px">${esc(p.name || projectBaseName(p) || p.canonical || p.projectId)}</strong>
             </div>
             ${
               p.active
@@ -412,15 +488,16 @@ function renderSide() {
                 : `<button type="button" class="btn ghost" data-project="${esc(p.key)}">切换到此项目</button>`
             }
           </div>
+          <div class="path">目录: ${esc(p.directory || p.canonical || "—")}</div>
           <div class="path">key: ${esc(p.key)}</div>
-          <div class="path">project 记忆: ${p.count ?? 0} 条</div>
+          <div class="path">project 记忆: ${p.count ?? 0} 条${p.lastActiveAt ? ` · 最近活动 ${esc(relTime(p.lastActiveAt))}` : ""}</div>
           ${p.gitRoot ? `<div class="path">git: ${esc(p.gitRoot)}</div>` : ""}
           ${p.remote ? `<div class="path">remote: ${esc(p.remote)}</div>` : ""}
-          ${p.updatedAt ? `<div class="path">映射更新: ${esc(fmtAbs(p.updatedAt))}</div>` : ""}
+          ${p.updatedAt ? `<div class="path">更新: ${esc(fmtAbs(p.updatedAt))}</div>` : ""}
         </div>`,
         )
         .join("")
-    : `<p class="hint">projects.json 里还没有项目映射。</p>`;
+    : `<p class="hint">还没有可用的项目记录。</p>`;
 
   const dbg = d.debug || { exists: false, lines: [] };
   $("#tab-debug").innerHTML = `
@@ -472,10 +549,16 @@ async function load(showError) {
 
 function switchProject(key) {
   const next = String(key || "");
-  if (!next || next === state.projectKey) return;
+  if (!next || next === state.projectKey) {
+    closeProjectMenu();
+    return;
+  }
+  closeProjectMenu();
   state.projectKey = next;
   saveStoredProject(next);
   closeEditor();
+  const label = $("#projectTriggerLabel");
+  if (label) label.textContent = "切换中…";
   load(true);
 }
 
@@ -494,15 +577,14 @@ function openEditor(id) {
   $("#editorTitle").textContent = m ? "编辑记忆" : "新建记忆";
   $("#fId").value = m?.id || "";
   $("#fScope").value = m?.scope || "project";
-  $("#fScope").disabled = !!m;
   $("#fSource").value = m?.source || "auto";
   $("#fTitle").value = m?.title || "";
   $("#fKeywords").value = m ? m.keywords.join(", ") : "";
   $("#fPinned").checked = !!m?.pinned;
   $("#fContent").value = m?.content || "";
   $("#fMeta").textContent = m
-    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)}`
-    : `scope 创建后不可更改；新记忆默认写入当前项目的 project scope（${state.data?.projectDir || "—"}）。`;
+    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)} · 切换为 global/project 时立即移动作用域`
+    : `新记忆默认写入当前项目的 project scope（${state.data?.projectDir || "—"}）；创建后也可随时修改 scope。`;
   $("#deleteBtn").classList.toggle("hidden", !m);
   $("#drawer").classList.remove("hidden");
   $("#drawerBackdrop").classList.remove("hidden");
@@ -524,6 +606,7 @@ async function saveEditor(event) {
     title: $("#fTitle").value,
     content: $("#fContent").value,
     keywords: $("#fKeywords").value,
+    scope: $("#fScope").value,
     source: $("#fSource").value,
     pinned: $("#fPinned").checked,
   };
@@ -537,7 +620,6 @@ async function saveEditor(event) {
         body: JSON.stringify(payload),
       });
     } else {
-      payload.scope = $("#fScope").value;
       res = await api(`/api/memories${projectQuery()}`, { method: "POST", body: JSON.stringify(payload) });
     }
     applyState(res.state);
@@ -581,7 +663,63 @@ async function deleteMemory(id) {
 
 function bindEvents() {
   $("#refreshBtn").addEventListener("click", () => load(true));
-  $("#projectSelect").addEventListener("change", (event) => switchProject(event.target.value));
+  $("#projectTrigger").addEventListener("click", () => {
+    if (state.projectOpen) closeProjectMenu();
+    else openProjectMenu();
+  });
+  $("#projectTrigger").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!state.projectOpen) openProjectMenu();
+    }
+  });
+  $("#projectSearch").addEventListener("input", (event) => {
+    state.projectSearch = event.target.value;
+    state.projectHighlight = 0;
+    renderProjectMenu();
+  });
+  $("#projectSearch").addEventListener("keydown", (event) => {
+    const rows = filteredProjects();
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (rows.length) {
+        state.projectHighlight = (state.projectHighlight + 1) % rows.length;
+        renderProjectMenu();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (rows.length) {
+        state.projectHighlight = (state.projectHighlight - 1 + rows.length) % rows.length;
+        renderProjectMenu();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const picked = rows[state.projectHighlight];
+      if (picked) switchProject(picked.key);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeProjectMenu();
+      $("#projectTrigger").focus();
+    }
+  });
+  $("#projectList").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-project-key]");
+    if (btn) switchProject(btn.dataset.projectKey);
+  });
+  $("#projectList").addEventListener("mousemove", (event) => {
+    const btn = event.target.closest("button[data-project-key]");
+    if (!btn) return;
+    const index = Number(btn.dataset.index);
+    if (Number.isFinite(index) && index !== state.projectHighlight) {
+      state.projectHighlight = index;
+      for (const el of $("#projectList").querySelectorAll(".project-option")) {
+        el.classList.toggle("highlighted", Number(el.dataset.index) === index);
+      }
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (state.projectOpen && !event.target.closest("#projectPicker")) closeProjectMenu();
+  });
   $("#tab-projects").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-project]");
     if (btn) switchProject(btn.dataset.project);

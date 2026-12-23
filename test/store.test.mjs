@@ -104,10 +104,20 @@ describe("MemoryStore CRUD", () => {
     assert.equal(promoted.source, "user");
     assert.equal(promoted.memory.content, "更新后的正文。");
 
-    // Scope cannot move in place; same scope is a no-op.
-    assert.throws(() => store.updateMemory({ id: minimal.id, scope: "global" }), /cannot be changed/);
-    const same = store.updateMemory({ id: minimal.id, scope: "project", title: "最小记忆改" });
-    assert.equal(same.memory.title, "最小记忆改");
+    // Scope can move in place: project -> global -> project.
+    const toGlobal = store.updateMemory({ id: minimal.id, scope: "global" });
+    assert.equal(toGlobal.scope, "global");
+    assert.equal(toGlobal.memory.scope, "global");
+    assert.equal(toGlobal.memory.scopeKey, "");
+    assert.match(toGlobal.message, /scope project -> global/);
+    store.createMemory({ title: "最小记忆", content: "同名的 project 记忆", scope: "project" });
+    assert.throws(() => store.updateMemory({ id: minimal.id, scope: "project" }), /already exists/);
+    const back = store.updateMemory({ id: minimal.id, scope: "project", title: "最小记忆改" });
+    assert.equal(back.memory.scope, "project");
+    assert.equal(back.memory.scopeKey, store.projectKey);
+    assert.equal(back.memory.title, "最小记忆改");
+    const same = store.updateMemory({ id: minimal.id, scope: "project", title: "最小记忆再改" });
+    assert.equal(same.memory.title, "最小记忆再改");
 
     // Hard errors.
     assert.throws(() => store.createMemory({ title: "", content: "c" }), /title is required/);

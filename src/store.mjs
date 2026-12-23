@@ -635,9 +635,9 @@ export class MemoryStore {
     }
     const reqSource = this.normalizeSource(input.source);
     const reqScope = this.normalizeScope(input.scope);
-    if (reqScope && reqScope !== row.scope) {
-      throw new MemoryError("scope cannot be changed; create a new memory and delete the old id");
-    }
+    const nextScope = reqScope ?? row.scope;
+    const nextScopeKey = nextScope === "global" ? "" : nextScope === row.scope ? row.scope_key : this.projectKey;
+    const scopeChanged = nextScope !== row.scope || nextScopeKey !== row.scope_key;
     const warnings = [];
     const fields = [];
     const values = [];
@@ -645,6 +645,10 @@ export class MemoryStore {
     let content = row.content;
     let keywordsText = row.keywords;
 
+    if (scopeChanged) {
+      fields.push("scope = ?", "scope_key = ?");
+      values.push(nextScope, nextScopeKey);
+    }
     if (input.title != null) {
       title = this.normalizeTitle(input.title, warnings);
       fields.push("title = ?");
@@ -680,12 +684,16 @@ export class MemoryStore {
         memory: this.rowToMemory(row),
       };
     }
-    if (title.toLowerCase() !== row.title.toLowerCase()) {
+    if (
+      title.toLowerCase() !== row.title.toLowerCase() ||
+      nextScope !== row.scope ||
+      nextScopeKey !== row.scope_key
+    ) {
       const dup = this.db
         .prepare("SELECT id FROM memories WHERE lower(title) = lower(?) AND scope = ? AND scope_key = ? AND id != ?")
-        .get(title, row.scope, row.scope_key, row.id);
+        .get(title, nextScope, nextScopeKey, row.id);
       if (dup) {
-        throw new MemoryError(`another memory titled "${title}" already exists in the ${row.scope} scope (id=${dup.id})`);
+        throw new MemoryError(`another memory titled "${title}" already exists in the ${nextScope} scope (id=${dup.id})`);
       }
     }
     const nextSource = reqSource ?? row.source;
@@ -696,13 +704,14 @@ export class MemoryStore {
     this.db.prepare(`UPDATE memories SET ${fields.join(", ")} WHERE id = ?`).run(...values);
     const updated = this.getMemoryRow(row.id);
     const adjusted = warnings.length ? ` (adjusted: ${warnings.join("; ")})` : "";
+    const moved = scopeChanged ? ` (scope ${row.scope} -> ${nextScope})` : "";
     return {
       success: true,
       id: row.id,
-      scope: row.scope,
+      scope: nextScope,
       source: nextSource,
       warnings,
-      message: `updated memory id=${row.id}${adjusted}`,
+      message: `updated memory id=${row.id}${moved}${adjusted}`,
       memory: this.rowToMemory(updated),
     };
   }

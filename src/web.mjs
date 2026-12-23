@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
 
@@ -263,30 +264,117 @@ function projectScopeCounts(store) {
   return counts;
 }
 
+function opencodeDbFile(home, env = process.env) {
+  if (env.OPENCODE_DB_PATH) return env.OPENCODE_DB_PATH;
+  if (env.OPENCODE_MEMORY_DB_PATH) return env.OPENCODE_MEMORY_DB_PATH;
+  return path.join(path.dirname(home), "opencode.db");
+}
+
+function isoFromEpochMs(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  try {
+    return new Date(n).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+// OpenCode stores the authoritative project list (worktree + activity times)
+// in its own SQLite database: <opencode-home>/opencode.db table `project`.
+function readOpencodeProjects(home, env = process.env) {
+  const file = opencodeDbFile(home, env);
+  if (!existsSync(file)) return [];
+  let db = null;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 2000");
+    return db
+      .prepare(
+        "SELECT id, worktree, name, time_created, time_updated, time_active, time_archived FROM project ORDER BY id",
+      )
+      .all()
+      .filter((r) => r && r.id && r.id !== "global")
+      .map((r) => ({
+        projectId: String(r.id),
+        directory: String(r.worktree || r.id).replace(/\\/g, "/"),
+        name: r.name ? String(r.name) : null,
+        createdAt: isoFromEpochMs(r.time_created),
+        timeUpdated: isoFromEpochMs(r.time_updated),
+        lastActiveAt: isoFromEpochMs(r.time_active) || isoFromEpochMs(r.time_updated),
+        archived: !!r.time_archived,
+        archivedAt: isoFromEpochMs(r.time_archived),
+      }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function listProjects(store, selectedKey, defaultStore) {
   const mapping = readProjectMapping(store.home);
   const counts = projectScopeCounts(store);
-  const projects = [];
-  const seenKeys = new Set();
-  const seenIds = new Set();
+  const byKey = new Map();
   const addProject = (entry) => {
-    if (!entry || !entry.key || seenKeys.has(entry.key)) return;
-    if (entry.projectId && seenIds.has(entry.projectId)) return;
-    seenKeys.add(entry.key);
-    if (entry.projectId) seenIds.add(entry.projectId);
-    projects.push(entry);
+    if (!entry || !entry.key) return;
+    const prev = byKey.get(entry.key);
+    if (!prev) {
+      byKey.set(entry.key, { ...entry });
+      return;
+    }
+    byKey.set(entry.key, {
+      key: prev.key,
+      projectId: prev.projectId || entry.projectId || null,
+      directory: prev.directory || entry.directory || "",
+      canonical: prev.canonical || entry.canonical || "",
+      name: prev.name || entry.name || null,
+      gitRoot: prev.gitRoot || entry.gitRoot || null,
+      remote: prev.remote || entry.remote || null,
+      updatedAt: prev.updatedAt || entry.updatedAt || null,
+      lastActiveAt: prev.lastActiveAt || entry.lastActiveAt || null,
+      archived: prev.archived || entry.archived || false,
+      archivedAt: prev.archivedAt || entry.archivedAt || null,
+      source: prev.source || entry.source || null,
+      unregistered: prev.unregistered && entry.unregistered,
+    });
   };
+  for (const p of readOpencodeProjects(store.home, store.env)) {
+    addProject({
+      key: `id:${p.projectId}`,
+      projectId: p.projectId,
+      directory: p.directory,
+      canonical: "",
+      name: p.name,
+      gitRoot: null,
+      remote: null,
+      updatedAt: p.timeUpdated,
+      lastActiveAt: p.lastActiveAt,
+      archived: p.archived,
+      archivedAt: p.archivedAt,
+      source: "opencode",
+      unregistered: false,
+    });
+  }
   for (const entry of Object.values(mapping)) {
     if (!entry || !entry.projectId) continue;
-    const key = `id:${entry.projectId}`;
     addProject({
-      key,
+      key: `id:${entry.projectId}`,
       projectId: String(entry.projectId),
       directory: entry.directory || entry.canonical || "",
       canonical: entry.canonical || "",
+      name: null,
       gitRoot: entry.gitRoot || null,
       remote: entry.remote || null,
       updatedAt: entry.updatedAt || null,
+      lastActiveAt: null,
+      archived: false,
+      archivedAt: null,
+      source: "mapping",
       unregistered: false,
     });
   }
@@ -297,35 +385,49 @@ function listProjects(store, selectedKey, defaultStore) {
       projectId: s.projectId || (s.projectKey.startsWith("id:") ? s.projectKey.slice(3) : null),
       directory: s.projectDir || "",
       canonical: "",
+      name: null,
       gitRoot: s.gitRoot || null,
       remote: s.gitRemote || null,
       updatedAt: null,
+      lastActiveAt: null,
+      archived: false,
+      archivedAt: null,
+      source: "store",
       unregistered: !mapping[String(s.projectDir || "").toLowerCase().replace(/\\/g, "/")],
     });
   }
   for (const [key, n] of counts) {
-    if (!key || seenKeys.has(key)) continue;
+    if (!key || byKey.has(key)) continue;
     addProject({
       key,
       projectId: key.startsWith("id:") ? key.slice(3) : null,
       directory: key,
       canonical: "",
+      name: null,
       gitRoot: null,
       remote: null,
       updatedAt: null,
+      lastActiveAt: null,
+      archived: false,
+      archivedAt: null,
+      source: "memory",
       unregistered: true,
     });
   }
-  return projects
+  return [...byKey.values()]
     .map((p) => ({
       ...p,
+      name: p.name || null,
+      archived: !!p.archived,
       count: counts.get(p.key) ?? 0,
       active: p.key === selectedKey,
     }))
     .sort(
       (a, b) =>
         Number(b.active) - Number(a.active) ||
-        String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) ||
+        Number(a.archived) - Number(b.archived) ||
+        Number(b.count > 0) - Number(a.count > 0) ||
+        String(b.lastActiveAt || b.updatedAt || "").localeCompare(String(a.lastActiveAt || a.updatedAt || "")) ||
         String(a.directory).localeCompare(String(b.directory)),
     );
 }
@@ -355,6 +457,20 @@ function findProjectSelection(store, raw) {
       return {
         key: `id:${id}`,
         directory: entry.directory || entry.canonical || entry.gitRoot || `id:${id}`,
+        projectId: id,
+      };
+    }
+  }
+  for (const project of readOpencodeProjects(store.home, store.env)) {
+    const id = String(project.projectId);
+    const dirNorm = String(project.directory || "")
+      .toLowerCase()
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    if (value === `id:${id}` || bare === id || (dirNorm && dirCandidates.has(dirNorm))) {
+      return {
+        key: `id:${id}`,
+        directory: project.directory || `id:${id}`,
         projectId: id,
       };
     }
@@ -530,6 +646,7 @@ export function createMemoryWebServer(store) {
           title: body.title,
           content: body.content,
           keywords: body.keywords,
+          scope: body.scope,
           source: body.source,
           pinned: body.pinned,
         });

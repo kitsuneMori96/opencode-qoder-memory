@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { MemoryStore, registerProjectMapping } from "../src/store.mjs";
@@ -120,6 +121,20 @@ describe("management web API", () => {
     assert.equal(memory.pinned, false);
     assert.equal(memory.content, "先备份，再停旧服务。");
     assert.equal(updatedBody.state.stats.counts.pinnedGlobal, 0);
+
+    // Scope can be changed through the editor API (global -> current project).
+    const moved = await fetch(`${web.base}/api/memories/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "project" }),
+    });
+    assert.equal(moved.status, 200);
+    const movedBody = await moved.json();
+    const movedMemory = movedBody.state.memories.find((m) => m.id === id);
+    assert.equal(movedMemory.scope, "project");
+    assert.equal(movedMemory.scopeKey, store.projectKey);
+    assert.equal(movedBody.state.stats.counts.global, 0);
+    assert.equal(movedBody.state.stats.counts.project, 1);
 
     const deleted = await fetch(`${web.base}/api/memories/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -275,6 +290,70 @@ describe("management web API", () => {
       assert.match((await unknown.json()).error, /unknown project/);
     } finally {
       rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists every OpenCode project from opencode.db alongside project memory counts", async () => {
+    const base = tempDir("ocmem-web-ocdb-");
+    const dbFile = path.join(base, "opencode.db");
+    const db = new DatabaseSync(dbFile);
+    db.exec(`CREATE TABLE project (
+      id TEXT PRIMARY KEY, worktree TEXT NOT NULL, name TEXT,
+      time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+      time_active INTEGER DEFAULT 0 NOT NULL, time_archived INTEGER
+    )`);
+    const insert = db.prepare(
+      "INSERT INTO project (id, worktree, name, time_created, time_updated, time_active, time_archived) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("aaa", "D:/Work/alpha", null, 1, 3000, 3000, null);
+    insert.run("bbb", "D:/Work/beta", "Beta 项目", 1, 2000, 2000, 1500);
+    insert.run("ccc", "C:/tmp/gamma", null, 1, 1000, 1000, null);
+    insert.run("global", "/", null, 1, 9000, 9000, null);
+    db.close();
+    const nestedHome = path.join(base, "memory");
+    mkdirSync(nestedHome, { recursive: true });
+    const nestedStore = new MemoryStore({
+      home: nestedHome,
+      projectDir: "D:/Work/alpha",
+      projectKey: "id:aaa",
+      projectId: "aaa",
+      registerProject: false,
+      env: {},
+    });
+    const nestedWeb = await startWeb(nestedStore);
+    try {
+      nestedStore.createMemory({ title: "beta 记忆", content: "只在 beta。", scope: "project" });
+      // Move the memory into beta's scope key so the count is visible from the list.
+      const betaKey = "id:bbb";
+      nestedStore.db
+        .prepare("UPDATE memories SET scope_key = ? WHERE scope = 'project'")
+        .run(betaKey);
+      const state = await (await fetch(`${nestedWeb.base}/api/state`)).json();
+      const keys = state.projects.map((p) => p.key);
+      assert.ok(keys.includes("id:aaa"));
+      assert.ok(keys.includes("id:bbb"));
+      assert.ok(keys.includes("id:ccc"));
+      assert.ok(!keys.includes("id:global"));
+      const beta = state.projects.find((p) => p.key === "id:bbb");
+      assert.equal(beta.name, "Beta 项目");
+      assert.equal(beta.archived, true);
+      assert.equal(beta.count, 1);
+      const alpha = state.projects.find((p) => p.key === "id:aaa");
+      assert.equal(alpha.active, true);
+      // Active project first, then unarchived projects before archived ones.
+      assert.equal(state.projects[0].key, "id:aaa");
+      assert.equal(state.projects[1].key, "id:ccc");
+      assert.equal(state.projects[2].key, "id:bbb");
+
+      // Every project from opencode.db can be selected, even without a mapping.
+      const selected = await (await fetch(`${nestedWeb.base}/api/state?project=id:ccc`)).json();
+      assert.equal(selected.projectKey, "id:ccc");
+      assert.equal(selected.projectDir, path.resolve("C:/tmp/gamma"));
+      assert.equal(selected.projects.find((p) => p.key === "id:ccc").active, true);
+    } finally {
+      await nestedWeb.close();
+      nestedStore.close();
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });
