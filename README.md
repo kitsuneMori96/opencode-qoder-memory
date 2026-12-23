@@ -99,11 +99,24 @@ cp agents/memory-curator.md ~/.config/opencode/agents/memory-curator.md
 ## 管理 Web 与运行状态
 
 ```bash
-# 项目目录作为 project scope；默认 127.0.0.1:8788
+# 推荐：包装脚本自动设置环境变量并以仓库目录作为 project scope
+scripts\start-web.cmd
+pwsh -File scripts/start-web.ps1
+# 或手动指定
 npm run web -- --project D:/Download/Code/Opencode-qoderMemory --port 8788
-# 或
 node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
 ```
+
+包装脚本默认设置（已有同名环境变量时不覆盖）：
+
+| 变量 | 默认值 |
+| --- | --- |
+| `OPENCODE_MEMORY_HOME` | `%USERPROFILE%\.local\share\opencode\memory` |
+| `OPENCODE_MEMORY_PROJECT` | 仓库根目录 |
+| `OPENCODE_MEMORY_WEB_HOST` | `127.0.0.1` |
+| `OPENCODE_MEMORY_WEB_PORT` | `8788` |
+
+`scripts\start-web.cmd --port 9000` 或 `pwsh -File scripts/start-web.ps1 -Port 9000` 会覆盖默认端口（ps1 还支持 `-Project`、`-MemoryHome`、`-BindHost`）。直接把 `OPENCODE_MEMORY_WEB_PORT`、`OPENCODE_MEMORY_WEB_HOST`、`OPENCODE_MEMORY_PROJECT`、`OPENCODE_MEMORY_HOME` 设为系统/会话环境变量后，`node src/web.mjs` 与 `node src/cli.mjs web` 也会读取。
 
 打开 `http://127.0.0.1:8788/`。默认只监听本机回环地址，管理台**无登录鉴权**，不要绑定到公网或不可信网络；写接口只接受 `application/json` 且校验同源 `Origin`。
 
@@ -164,6 +177,8 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
 | `OPENCODE_MEMORY_TIDY_PINNED` | `50` | 任一 scope 的 pinned 超过该数量时在概览末尾提示整理 |
 | `OPENCODE_MEMORY_DEBUG` | 关 | 插件把调试日志写入 `<home>/debug.log` |
 | `OPENCODE_MEMORY_DEBUG_FILE` | `<home>/debug.log` | 调试日志路径 |
+| `OPENCODE_MEMORY_WEB_HOST` | `127.0.0.1` | 管理 Web 监听地址 |
+| `OPENCODE_MEMORY_WEB_PORT` | `8788` | 管理 Web 监听端口 |
 | `OPENCODE_MEMORY_INJECT` | `1` | 插件是否注入上下文 |
 | `OPENCODE_MEMORY_ENABLED` | `1` | 插件总开关 |
 

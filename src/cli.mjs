@@ -115,11 +115,20 @@ async function main() {
     return;
   }
   if (command === "web") {
+    const envPort = Number(process.env.OPENCODE_MEMORY_WEB_PORT);
     const handle = await startMemoryWebServer({
       home: typeof flags.home === "string" ? flags.home : undefined,
       projectDir: typeof flags.project === "string" ? flags.project : undefined,
-      host: typeof flags.host === "string" ? flags.host : undefined,
-      port: typeof flags.port === "string" ? Number(flags.port) : undefined,
+      host:
+        typeof flags.host === "string"
+          ? flags.host
+          : process.env.OPENCODE_MEMORY_WEB_HOST || "127.0.0.1",
+      port:
+        typeof flags.port === "string"
+          ? Number(flags.port)
+          : Number.isFinite(envPort) && envPort > 0
+            ? envPort
+            : 8788,
     });
     console.log(`opencode-memory web: ${handle.url}`);
     console.log(`project: ${handle.store.projectDir} (${handle.store.projectKey})`);

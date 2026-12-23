@@ -453,8 +453,11 @@ if (isMainModule()) {
       }
     }
   }
-  const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
-  const port = typeof flags.port === "string" ? Number(flags.port) : 8788;
+  const host =
+    typeof flags.host === "string" ? flags.host : process.env.OPENCODE_MEMORY_WEB_HOST || "127.0.0.1";
+  const envPort = Number(process.env.OPENCODE_MEMORY_WEB_PORT);
+  const port =
+    typeof flags.port === "string" ? Number(flags.port) : Number.isFinite(envPort) && envPort > 0 ? envPort : 8788;
   startMemoryWebServer({
     host,
     port,
