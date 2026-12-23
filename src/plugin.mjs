@@ -66,6 +66,61 @@ function messageText(message) {
   return out.join("\n");
 }
 
+function createRuntimeReporter(store, meta) {
+  const data = {
+    startedAt: new Date().toISOString(),
+    pid: process.pid,
+    ...meta,
+    lastHookAt: null,
+    lastInjectAt: null,
+    lastOverviewVersion: null,
+    hooks: 0,
+    injections: 0,
+    sessions: 0,
+    errors: 0,
+    lastError: null,
+    lastErrorAt: null,
+  };
+  let lastFlushAt = 0;
+  const flush = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastFlushAt < 15_000) return;
+    lastFlushAt = now;
+    try {
+      store.recordRuntime?.("plugin", data);
+    } catch {
+      // Telemetry must never break injection.
+    }
+  };
+  flush(true);
+  return {
+    touch() {
+      data.hooks += 1;
+      data.lastHookAt = new Date().toISOString();
+      flush();
+    },
+    sessionStarted() {
+      data.sessions += 1;
+      flush();
+    },
+    injected(version) {
+      data.injections += 1;
+      data.lastInjectAt = new Date().toISOString();
+      data.lastOverviewVersion = version == null ? null : String(version);
+      flush(true);
+    },
+    error(err) {
+      data.errors += 1;
+      data.lastError = String(err?.message ?? err).slice(0, 500);
+      data.lastErrorAt = new Date().toISOString();
+      flush(true);
+    },
+    flush() {
+      flush(true);
+    },
+  };
+}
+
 function findLastUserMessage(messages) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
@@ -114,6 +169,13 @@ export default {
       projectId: store.projectId ?? null,
       home: store.home,
     });
+    const runtime = createRuntimeReporter(store, {
+      projectDir: store.projectDir,
+      projectKey: store.projectKey,
+      projectId: store.projectId ?? null,
+      home: store.home,
+      injectEnabled: envFlag("OPENCODE_MEMORY_INJECT", true),
+    });
 
     const sessions = new Map();
     const getSessionState = (sessionID) => {
@@ -125,6 +187,7 @@ export default {
         }
         st = { systemText: null, overviewText: null, overviewVersion: null, turnKey: null };
         sessions.set(sessionID, st);
+        runtime.sessionStarted();
       }
       return st;
     };
@@ -138,6 +201,7 @@ export default {
             if (!envFlag("OPENCODE_MEMORY_INJECT", true)) return;
             const sessionID = event.sessionID;
             if (!sessionID) return;
+            runtime.touch();
             const messages = Array.isArray(event.messages) ? event.messages : [];
             const st = getSessionState(sessionID);
             const { message: lastUser, index: lastUserIndex } = findLastUserMessage(messages);
@@ -155,6 +219,7 @@ export default {
               st.overviewText = overviewText;
               st.systemText = buildOverviewBlock(overviewText);
               st.overviewVersion = overviewVersion;
+              runtime.injected(overviewVersion);
             }
 
             const system = Array.isArray(event.system) ? event.system : null;
@@ -171,6 +236,7 @@ export default {
               }
             }
           } catch (err) {
+            runtime.error(err);
             if (isDebugEnabled()) logDebug("context hook failed", err?.message ?? err);
           }
         });
@@ -206,6 +272,7 @@ export default {
         }
       }
       sessions.clear();
+      runtime.flush();
       store.close();
     };
   },

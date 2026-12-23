@@ -5,6 +5,7 @@
 - **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `SaveMemory` / `DeleteMemory` 四个工具，并把简短读写原则作为 MCP `instructions` 注入。
 - **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：`context` hook 只注入一份紧凑、稳定的记忆概览（按 global/project 列标题）；不往 user 消息贴任何动态召回，正文由模型按需调用工具读取；不再有自动反思 LLM。
 - **存储**：SQLite（`node:sqlite`，WAL + FTS5，中文双字切分）为唯一事实源；不自动写 Markdown 镜像，需要时用 CLI `export` 按需导出。
+- **管理 Web**（`src/web.mjs` + `web/`）：本地浏览器管理台，可视化查看插件 / MCP 运行状态与记忆统计，并直接增删改、置顶记忆。
 
 ## 数据模型与工具
 
@@ -31,10 +32,12 @@ src/
   store.mjs        SQLite schema、CRUD、FTS 检索、v2→v3 自动迁移、scope 解析
   contract.mjs     工具 JSON Schema、instructions、概览/结果/注入渲染
   server.mjs       MCP stdio 服务
-  plugin.mjs       OpenCode V2 插件（常驻系统概览注入）
+  plugin.mjs       OpenCode V2 插件（常驻系统概览注入 + 运行状态上报）
   cli.mjs          本地管理/调试 CLI
+  web.mjs          本地管理 Web HTTP 服务（仅 Node 内置模块）
+web/               管理台静态页面（index.html / app.js / style.css，无外部依赖）
 plugin/index.js    OpenCode 插件目录入口
-test/              node:test 测试（store / MCP stdio / plugin）
+test/              node:test 测试（store / MCP stdio / plugin / web）
 ```
 
 ## 安装与注册
@@ -93,6 +96,45 @@ cp agents/memory-curator.md ~/.config/opencode/agents/memory-curator.md
 - 子代理在干净的子会话中独立工作：用 CLI `list` / `export` 清点全量记忆（含 `pinned` 字段），用 MCP 工具读写；按「合并优先、删除谨慎、`source=user` 不削弱、核实后再改」的规则整理，并输出改动清单与待确认项。
 - 禁止修改数据库文件、源码、配置与项目文件；每轮最多改动约 20 条。
 
+## 管理 Web 与运行状态
+
+```bash
+# 项目目录作为 project scope；默认 127.0.0.1:8788
+npm run web -- --project D:/Download/Code/Opencode-qoderMemory --port 8788
+# 或
+node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
+```
+
+打开 `http://127.0.0.1:8788/`。默认只监听本机回环地址，管理台**无登录鉴权**，不要绑定到公网或不可信网络；写接口只接受 `application/json` 且校验同源 `Origin`。
+
+**页面能做什么**
+
+- **判断插件运行状态**：顶部三张状态卡——OpenCode 插件、MCP 服务、概览注入。
+  - 插件：是否活跃（按最后 `context` hook 时间判断）、注入次数 / 会话数 / 错误数、最后注入的概览版本是否与数据库当前版本一致（不一致说明要等下一用户回合刷新，或插件未运行）。
+  - MCP：启动时间、最后工具调用与工具名、各工具累计调用次数、错误与最近错误。
+  - 概览：显示数 / 总数、未列出（被预算或条数上限隐藏）数量、pinned 分布、是否触发整理阈值。
+- **统计**：记忆总数 / 全局与项目分布 / pinned / `user` 与 `auto` 来源 / 正文规模 / DB 大小 / 最近 7 天更新数。
+- **参与管理**：搜索与按 scope / source / pinned 筛选、排序；点击条目或「新建记忆」打开编辑抽屉，修改标题、关键词、正文、来源、置顶状态，或删除记忆；`scope` 创建后不可更改（与 MCP 工具约束一致）。置顶/取消置顶即时生效并递增概览版本。
+- **旁栏**：`注入概览` 查看实际注入的 `<memory_overview>` 原文；`运行状态` 查看 `runtime_status` 原始 JSON；`项目` 查看 `projects.json` 映射；`调试日志` 查看 `debug.log` 末尾。
+- 页面每 15 秒自动刷新状态。
+
+**运行状态如何记录**
+
+记忆库新增 `runtime_status(component PRIMARY KEY, data JSON, updated_at)` 表（与 `memories` 同一个 SQLite，WAL 并发安全）：
+
+- `plugin`：插件 `setup` 时写入启动记录；每次 `context` hook 更新 `lastHookAt` / `hooks`（最多每 15 秒落盘一次），生成并注入概览时立即落盘 `lastInjectAt` / `injections` / `lastOverviewVersion`；异常记 `errors` / `lastError`。
+- `mcp`：stdio 服务启动时重置本次进程的计数；每次 `tools/call` 立即更新 `lastCallAt` / `lastTool` / `calls.byTool` / `errors`。
+- 升级代码后需要 `opencode reload`（或重连 MCP）才会开始写入运行状态；在此之前管理台显示「未检测到上报」。
+
+**HTTP API**（供页面与脚本使用）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/state` | 全量状态：统计、健康判断、运行时、项目映射、调试日志、全部可见记忆正文 |
+| POST | `/api/memories` | 新建记忆（`title`/`content`/`keywords`/`scope`/`source`/`pinned`） |
+| PUT | `/api/memories/:id` | 更新记忆（`title`/`content`/`keywords`/`source`/`pinned`，部分字段） |
+| DELETE | `/api/memories/:id` | 删除记忆 |
+
 ## 存储与迁移
 
 - 默认根目录：`~/.local/share/opencode/memory`（`OPENCODE_MEMORY_HOME` 覆盖）。
@@ -139,6 +181,7 @@ node src/cli.mjs delete <id>
 node src/cli.mjs export [--out <dir>]
 node src/cli.mjs reindex
 node src/cli.mjs path
+node src/cli.mjs web [--project <dir>] [--port 8788] [--host 127.0.0.1]
 ```
 
 ## 测试
@@ -149,4 +192,5 @@ npm test
 
 - `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索与字段优先排序、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
 - `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数。
-- `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置。
+- `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置、插件运行状态上报。
+- `test/web.test.mjs`：管理台静态资源、`/api/state` 快照与统计、记忆增删改与置顶、CSRF/错误请求拒绝、插件与 MCP 运行状态健康判断。

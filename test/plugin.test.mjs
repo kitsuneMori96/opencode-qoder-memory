@@ -205,6 +205,45 @@ describe("OpenCode plugin: context injection", () => {
     }
   });
 
+  it("records runtime telemetry for the management web", async () => {
+    seed();
+    const { ctx, hooks } = createFakeCtx({ directory: projectDir });
+    const cleanup = await plugin.setup(ctx);
+    try {
+      const onContext = hooks.get("context");
+      const event = {
+        sessionID: "ses_runtime",
+        messages: [{ id: "u1", role: "user", content: [{ type: "text", text: "以后回答请用中文" }] }],
+        system: [],
+      };
+      await onContext(event);
+      assert.equal(event.system.length, 1);
+      const before = new MemoryStore({ home, projectDir, env: process.env });
+      const during = before.getRuntime("plugin");
+      assert.ok(during);
+      assert.equal(during.injections, 1);
+      assert.equal(during.sessions, 1);
+      assert.ok(during.lastHookAt);
+      assert.ok(during.lastInjectAt);
+      assert.equal(during.errors, 0);
+      const version = before.getOverviewVersion();
+      assert.equal(during.lastOverviewVersion, version);
+      before.close();
+    } finally {
+      await cleanup();
+    }
+    const after = new MemoryStore({ home, projectDir, env: process.env });
+    try {
+      const runtime = after.getRuntime("plugin");
+      assert.equal(runtime.projectDir, projectDir);
+      assert.equal(runtime.projectKey, after.projectKey);
+      assert.ok(runtime.startedAt);
+      assert.equal(runtime.injections, 1);
+    } finally {
+      after.close();
+    }
+  });
+
   it("resets injected state on compaction", async () => {
     seed();
     const { ctx, hooks } = createFakeCtx({ directory: projectDir });

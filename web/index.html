@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenCode Memory 管理台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">M</div>
+        <div>
+          <h1>OpenCode Memory</h1>
+          <p id="projectLine" class="muted">加载中…</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="updatedAt" class="muted small"></span>
+        <button id="refreshBtn" class="btn ghost" type="button">刷新</button>
+        <button id="newBtn" class="btn primary" type="button">＋ 新建记忆</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section id="healthGrid" class="health-grid" aria-label="运行状态"></section>
+      <section id="statsGrid" class="stats-grid" aria-label="统计数据"></section>
+
+      <section class="workspace">
+        <div class="panel list-panel">
+          <div class="panel-head">
+            <h2>记忆 <span id="listCount" class="count"></span></h2>
+            <input id="searchInput" type="search" placeholder="搜索标题、关键词、正文、ID…" autocomplete="off" />
+          </div>
+          <div class="filters">
+            <div class="segmented" id="scopeFilter">
+              <button type="button" data-scope="all" class="active">全部</button>
+              <button type="button" data-scope="global">Global</button>
+              <button type="button" data-scope="project">Project</button>
+            </div>
+            <select id="sourceFilter" aria-label="来源">
+              <option value="all">全部来源</option>
+              <option value="user">user</option>
+              <option value="auto">auto</option>
+            </select>
+            <select id="pinFilter" aria-label="置顶">
+              <option value="all">全部置顶状态</option>
+              <option value="pinned">已置顶</option>
+              <option value="unpinned">未置顶</option>
+            </select>
+            <select id="sortSelect" aria-label="排序">
+              <option value="updated">最近更新</option>
+              <option value="title">按标题</option>
+              <option value="size">按正文长度</option>
+            </select>
+          </div>
+          <div id="memoryList" class="memory-list"></div>
+        </div>
+
+        <aside class="panel side-panel">
+          <div class="tabs" id="sideTabs">
+            <button type="button" data-tab="overview" class="active">注入概览</button>
+            <button type="button" data-tab="runtime">运行状态</button>
+            <button type="button" data-tab="projects">项目</button>
+            <button type="button" data-tab="debug">调试日志</button>
+          </div>
+          <div id="tab-overview" class="tab-pane">
+            <p class="hint">下面是将被注入到系统提示词里的原始 <code>&lt;memory_overview&gt;</code> 内容（不含固定提示词与工具 schema）。</p>
+            <pre id="overviewText" class="code-block"></pre>
+          </div>
+          <div id="tab-runtime" class="tab-pane hidden"></div>
+          <div id="tab-projects" class="tab-pane hidden"></div>
+          <div id="tab-debug" class="tab-pane hidden"></div>
+        </aside>
+      </section>
+    </main>
+
+    <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+    <aside id="drawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
+      <div class="drawer-head">
+        <h2 id="editorTitle">编辑记忆</h2>
+        <button id="closeDrawer" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <form id="memoryForm" class="form">
+        <input type="hidden" id="fId" />
+        <div class="row2">
+          <label>
+            Scope
+            <select id="fScope">
+              <option value="project">project（当前项目）</option>
+              <option value="global">global（全局）</option>
+            </select>
+          </label>
+          <label>
+            来源
+            <select id="fSource">
+              <option value="auto">auto</option>
+              <option value="user">user</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          标题
+          <input id="fTitle" type="text" maxlength="120" required placeholder="自包含的规则/触发场景摘要" />
+        </label>
+        <label>
+          关键词（逗号分隔）
+          <input id="fKeywords" type="text" placeholder="例如：部署, 发布, 代理" />
+        </label>
+        <label class="check">
+          <input id="fPinned" type="checkbox" />
+          <span>置顶 pinned（始终出现在概览中，不占标题预算，只给每轮必须遵守的规则/偏好）</span>
+        </label>
+        <label class="grow">
+          正文
+          <textarea id="fContent" rows="16" required placeholder="完整的事实、原因与执行步骤"></textarea>
+        </label>
+        <div id="fMeta" class="meta"></div>
+        <div class="form-actions">
+          <button id="deleteBtn" type="button" class="btn danger hidden">删除</button>
+          <span class="spacer"></span>
+          <button id="cancelBtn" type="button" class="btn ghost">取消</button>
+          <button id="saveBtn" type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </aside>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

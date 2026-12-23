@@ -81,6 +81,12 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS runtime_status (
+  component TEXT PRIMARY KEY,
+  data TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL
+);
 `;
 
 function nowIso() {
@@ -919,6 +925,54 @@ export class MemoryStore {
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // Runtime telemetry (plugin / MCP process health for the management web)
+  // ---------------------------------------------------------------------------
+
+  recordRuntime(component, data = {}) {
+    const name = String(component || "").trim();
+    if (!name) throw new MemoryError("runtime component is required");
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO runtime_status (component, data, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(component) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+      )
+      .run(name, JSON.stringify(data ?? {}), now);
+    return { component: name, updatedAt: now };
+  }
+
+  getRuntime(component) {
+    const row = this.db
+      .prepare("SELECT component, data, updated_at FROM runtime_status WHERE component = ?")
+      .get(String(component));
+    if (!row) return null;
+    let data = {};
+    try {
+      data = JSON.parse(row.data) || {};
+    } catch {
+      data = {};
+    }
+    return { component: row.component, ...data, updatedAt: row.updated_at };
+  }
+
+  listRuntimeStatus() {
+    const rows = this.db
+      .prepare("SELECT component, data, updated_at FROM runtime_status ORDER BY component")
+      .all();
+    const out = {};
+    for (const row of rows) {
+      let data = {};
+      try {
+        data = JSON.parse(row.data) || {};
+      } catch {
+        data = {};
+      }
+      out[row.component] = { component: row.component, ...data, updatedAt: row.updated_at };
+    }
+    return out;
+  }
+
   stats() {
     const ov = this.getOverview();
     return {
@@ -929,6 +983,11 @@ export class MemoryStore {
       memories: ov.total,
       global: ov.scopeCounts.global,
       project: ov.scopeCounts.project,
+      pinned: ov.pinned,
+      included: ov.included,
+      truncated: ov.truncated,
+      overviewVersion: this.getOverviewVersion(),
+      tidy: ov.tidy,
       migratedFromV2: this.migratedFromV2,
       backupPath: this.backupPath,
     };

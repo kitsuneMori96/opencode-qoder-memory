@@ -12,6 +12,7 @@ import {
   renderSearchResult,
 } from "./contract.mjs";
 import { MemoryStore } from "./store.mjs";
+import { startMemoryWebServer } from "./web.mjs";
 
 function parseArgs(argv) {
   const positional = [];
@@ -49,6 +50,7 @@ Commands:
   export [--out <dir>]               Export memories to Markdown files (on demand)
   reindex                            Rebuild the FTS index
   path                               Print the memory home directory
+  web [--port 8788] [--host 127.0.0.1]  Start the local management web UI
 
 Global flags:
   --project <dir>   Project directory for the project scope (default: cwd / OPENCODE_MEMORY_PROJECT)
@@ -110,6 +112,24 @@ async function main() {
   const command = positional[0];
   if (!command || flags.help || command === "help") {
     usage();
+    return;
+  }
+  if (command === "web") {
+    const handle = await startMemoryWebServer({
+      home: typeof flags.home === "string" ? flags.home : undefined,
+      projectDir: typeof flags.project === "string" ? flags.project : undefined,
+      host: typeof flags.host === "string" ? flags.host : undefined,
+      port: typeof flags.port === "string" ? Number(flags.port) : undefined,
+    });
+    console.log(`opencode-memory web: ${handle.url}`);
+    console.log(`project: ${handle.store.projectDir} (${handle.store.projectKey})`);
+    console.log("Ctrl+C to stop");
+    const stop = () => {
+      handle.close().then(() => process.exit(0));
+      setTimeout(() => process.exit(0), 2000).unref();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
     return;
   }
   const store = new MemoryStore({

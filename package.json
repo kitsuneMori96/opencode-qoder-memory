@@ -11,11 +11,13 @@
   },
   "bin": {
     "opencode-memory-mcp": "./src/server.mjs",
-    "opencode-memory": "./src/cli.mjs"
+    "opencode-memory": "./src/cli.mjs",
+    "opencode-memory-web": "./src/web.mjs"
   },
   "scripts": {
     "start": "node src/server.mjs",
     "cli": "node src/cli.mjs",
+    "web": "node src/web.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {

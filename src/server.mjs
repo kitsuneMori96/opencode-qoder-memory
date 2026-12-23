@@ -31,30 +31,80 @@ function okResult(text) {
   return { content: [{ type: "text", text }] };
 }
 
+function recordMcpCall(store, name, ok, errorMessage) {
+  try {
+    const prev = store.getRuntime?.("mcp") ?? {};
+    const { component, updatedAt, ...data } = prev;
+    const now = new Date().toISOString();
+    const calls = {
+      total: Number(data.calls?.total ?? 0),
+      byTool: { ...(data.calls?.byTool ?? {}) },
+    };
+    calls.total += 1;
+    const toolName = String(name || "(unknown)");
+    calls.byTool[toolName] = Number(calls.byTool[toolName] ?? 0) + 1;
+    store.recordRuntime?.("mcp", {
+      ...data,
+      startedAt: data.startedAt ?? now,
+      pid: process.pid,
+      lastCallAt: now,
+      lastTool: toolName,
+      calls,
+      errors: Number(data.errors ?? 0) + (ok ? 0 : 1),
+      lastError: ok ? data.lastError ?? null : String(errorMessage ?? "error").slice(0, 500),
+      lastErrorAt: ok ? data.lastErrorAt ?? null : now,
+    });
+  } catch {
+    // Telemetry must never break tool calls.
+  }
+}
+
+export function initMcpRuntime(store) {
+  try {
+    store.recordRuntime?.("mcp", {
+      startedAt: new Date().toISOString(),
+      pid: process.pid,
+      lastCallAt: null,
+      lastTool: null,
+      calls: { total: 0, byTool: {} },
+      errors: 0,
+      lastError: null,
+      lastErrorAt: null,
+    });
+  } catch {
+    // ignore
+  }
+}
+
 export async function executeTool(store, name, args = {}) {
   const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const ok = (text) => {
+    recordMcpCall(store, name, true);
+    return okResult(text);
+  };
   try {
     store.refreshProjectIdentity?.();
     if (name === "GetMemory") {
       if (!Array.isArray(input.titles)) throw new MemoryError("titles is required and must be an array of strings");
       const result = store.getMemoriesByTitles(input.titles);
-      return okResult(renderGetResult(result, input.titles));
+      return ok(renderGetResult(result, input.titles));
     }
     if (name === "SearchMemory") {
       const result = await store.searchMemory({ query: input.query });
-      return okResult(renderSearchResult(result));
+      return ok(renderSearchResult(result));
     }
     if (name === "SaveMemory") {
       const hasId = input.id != null && String(input.id).trim() !== "";
       const res = hasId ? store.updateMemory(input) : store.createMemory(input);
-      return okResult(`${res.message}\nid: ${res.id}`);
+      return ok(`${res.message}\nid: ${res.id}`);
     }
     if (name === "DeleteMemory") {
       const res = store.deleteMemory({ id: input.id });
-      return okResult(`${res.message}\nid: ${res.id}`);
+      return ok(`${res.message}\nid: ${res.id}`);
     }
     throw new MemoryError(`unknown memory tool: ${String(name)}`);
   } catch (err) {
+    recordMcpCall(store, name, false, err?.message ?? err);
     return errorResult(err);
   }
 }
@@ -109,6 +159,7 @@ export function createMcpServer(store) {
 }
 
 export function startStdioServer(store = new MemoryStore()) {
+  initMcpRuntime(store);
   const server = createMcpServer(store);
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let pending = 0;

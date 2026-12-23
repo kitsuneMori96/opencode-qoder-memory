@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 
 import { buildInstructions, buildToolDefs } from "../src/contract.mjs";
-import { executeTool } from "../src/server.mjs";
+import { executeTool, initMcpRuntime } from "../src/server.mjs";
 import { MemoryStore } from "../src/store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -211,6 +211,30 @@ describe("fixed prompt budget", () => {
 });
 
 describe("executeTool in-process", () => {
+  it("records MCP call telemetry for the management web", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-runtime-"));
+    const store = new MemoryStore({ home, projectDir: home, env: {} });
+    try {
+      initMcpRuntime(store);
+      store.createMemory({ title: "运行时测试", content: "记录工具调用。", scope: "global", keywords: "运行时" });
+      const ok = await executeTool(store, "SearchMemory", { query: "运行时" });
+      assert.equal(ok.isError, undefined);
+      const bad = await executeTool(store, "GetMemory", { titles: "not-an-array" });
+      assert.equal(bad.isError, true);
+      const runtime = store.getRuntime("mcp");
+      assert.ok(runtime.startedAt);
+      assert.equal(runtime.calls.total, 2);
+      assert.equal(runtime.calls.byTool.SearchMemory, 1);
+      assert.equal(runtime.calls.byTool.GetMemory, 1);
+      assert.equal(runtime.lastTool, "GetMemory");
+      assert.equal(runtime.errors, 1);
+      assert.match(runtime.lastError, /titles/);
+    } finally {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("returns error text for invalid arguments", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-home-"));
     const store = new MemoryStore({ home, projectDir: home, env: {} });
