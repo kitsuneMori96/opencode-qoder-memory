@@ -137,7 +137,7 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
 记忆库新增 `runtime_status(component PRIMARY KEY, data JSON, updated_at)` 表（与 `memories` 同一个 SQLite，WAL 并发安全）：
 
 - `plugin`：插件 `setup` 时写入启动记录；每次 `context` hook 更新 `lastHookAt` / `hooks`（最多每 15 秒落盘一次），生成并注入概览时立即落盘 `lastInjectAt` / `injections` / `lastOverviewVersion`；异常记 `errors` / `lastError`。
-- `mcp`：stdio 服务启动时重置本次进程的计数；每次 `tools/call` 立即更新 `lastCallAt` / `lastTool` / `calls.byTool` / `errors`。
+- `mcp`：stdio 服务启动时只刷新 `startedAt` / `pid`，调用计数与最后调用跨进程保留（新会话启动不会清零）；每次 `tools/call` 立即更新 `lastCallAt` / `lastTool` / `calls.byTool` / `errors`。
 - 升级代码后需要 `opencode reload`（或重连 MCP）才会开始写入运行状态；在此之前管理台显示「未检测到上报」。
 
 **HTTP API**（供页面与脚本使用）：

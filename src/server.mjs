@@ -61,15 +61,20 @@ function recordMcpCall(store, name, ok, errorMessage) {
 
 export function initMcpRuntime(store) {
   try {
+    // Keep the persisted totals across MCP process restarts so the management
+    // web does not reset to "no tool calls yet" every time a session starts.
+    const prev = store.getRuntime?.("mcp") ?? {};
+    const calls = prev.calls && typeof prev.calls === "object" ? prev.calls : {};
+    const byTool = calls.byTool && typeof calls.byTool === "object" ? calls.byTool : {};
     store.recordRuntime?.("mcp", {
       startedAt: new Date().toISOString(),
       pid: process.pid,
-      lastCallAt: null,
-      lastTool: null,
-      calls: { total: 0, byTool: {} },
-      errors: 0,
-      lastError: null,
-      lastErrorAt: null,
+      lastCallAt: prev.lastCallAt ?? null,
+      lastTool: prev.lastTool ?? null,
+      calls: { total: Number(calls.total ?? 0), byTool: { ...byTool } },
+      errors: Number(prev.errors ?? 0),
+      lastError: prev.lastError ?? null,
+      lastErrorAt: prev.lastErrorAt ?? null,
     });
   } catch {
     // ignore

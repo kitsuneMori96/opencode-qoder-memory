@@ -235,6 +235,34 @@ describe("executeTool in-process", () => {
     }
   });
 
+  it("keeps cumulative MCP call telemetry after the server restarts", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-restart-"));
+    const store = new MemoryStore({ home, projectDir: home, env: {} });
+    try {
+      initMcpRuntime(store);
+      store.createMemory({ title: "重启测试", content: "跨进程累计调用。", scope: "global", keywords: "重启" });
+      await executeTool(store, "SearchMemory", { query: "重启" });
+      const first = store.getRuntime("mcp");
+      assert.equal(first.calls.total, 1);
+
+      initMcpRuntime(store);
+      const restarted = store.getRuntime("mcp");
+      assert.equal(restarted.calls.total, 1);
+      assert.equal(restarted.calls.byTool.SearchMemory, 1);
+      assert.equal(restarted.lastTool, "SearchMemory");
+      assert.equal(restarted.lastCallAt, first.lastCallAt);
+      assert.notEqual(restarted.startedAt, null);
+
+      await executeTool(store, "SearchMemory", { query: "重启" });
+      const after = store.getRuntime("mcp");
+      assert.equal(after.calls.total, 2);
+      assert.equal(after.calls.byTool.SearchMemory, 2);
+    } finally {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("returns error text for invalid arguments", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-home-"));
     const store = new MemoryStore({ home, projectDir: home, env: {} });

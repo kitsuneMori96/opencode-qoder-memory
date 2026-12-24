@@ -124,7 +124,7 @@ function healthSubtitle(health) {
     idle: "最近 7 天内无新活动",
     stale: "超过 7 天没有活动",
     loaded: "进程已加载，还没走到注入",
-    started: "进程已启动，还没调用过工具",
+    started: "本次进程已启动，累计还没有调用过工具",
     missing: "没有运行记录",
     ok: "无异常",
     warn: "需要关注",
@@ -295,10 +295,10 @@ function renderHealth() {
     .join(" · ");
 
   const mcpKv = [
-    kvRow("启动时间", m.startedAt ? relTime(m.startedAt) : "—", fmtAbs(m.startedAt)),
+    kvRow("本次启动", m.startedAt ? relTime(m.startedAt) : "—", fmtAbs(m.startedAt)),
     kvRow("最后调用", m.lastCallAt ? relTime(m.lastCallAt) : "—", fmtAbs(m.lastCallAt)),
     kvRow("最后工具", m.lastTool ? `<code>${esc(m.lastTool)}</code>` : "—"),
-    kvRow("工具调用", `${m.callsTotal ?? 0} 次`),
+    kvRow("工具调用（累计）", `${m.callsTotal ?? 0} 次`),
     kvRow("按工具", tools ? esc(tools) : "—"),
     kvRow("错误", `${m.errors ?? 0} 次`, fmtAbs(m.lastErrorAt)),
   ].join("");
