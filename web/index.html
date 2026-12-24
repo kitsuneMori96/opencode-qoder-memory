@@ -113,13 +113,36 @@
       <form id="memoryForm" class="form">
         <input type="hidden" id="fId" />
         <div class="row2">
-          <label>
-            Scope
-            <select id="fScope">
-              <option value="project">project（当前项目）</option>
-              <option value="global">global（全局）</option>
-            </select>
-          </label>
+          <div class="field">
+            <span class="field-label">Scope</span>
+            <div class="scope-picker" id="scopePicker">
+              <button
+                type="button"
+                id="scopeTrigger"
+                class="scope-trigger"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="scopeMenu"
+              >
+                <span id="scopeTriggerLabel" class="scope-trigger-label"></span>
+                <span class="project-trigger-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="scopeMenu" class="scope-menu hidden" role="dialog" aria-label="选择 Scope">
+                <div class="project-menu-head">
+                  <input
+                    id="scopeSearch"
+                    type="search"
+                    placeholder="搜索 global、项目名、路径或 ID…"
+                    autocomplete="off"
+                    aria-label="搜索 Scope"
+                  />
+                  <span id="scopeCount" class="muted small"></span>
+                </div>
+                <div id="scopeList" class="project-list" role="listbox" aria-label="Scope 列表"></div>
+                <div class="project-menu-foot muted small">↑↓ 移动 · Enter 选择 · Esc 关闭</div>
+              </div>
+            </div>
+          </div>
           <label>
             来源
             <select id="fSource">

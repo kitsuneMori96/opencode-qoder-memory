@@ -128,7 +128,7 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
   - 概览：显示数 / 总数、未列出（被预算或条数上限隐藏）数量、pinned 分布、是否触发整理阈值。
 - **统计**：记忆总数 / 全局与项目分布 / pinned / `user` 与 `auto` 来源 / 正文规模 / DB 大小 / 最近 7 天更新数。
 - **切换项目**：顶部「项目」是带搜索的选择器，列出 OpenCode 项目库（`opencode.db` 的 `project` 表）中的全部项目，并合并 `projects.json` 与数据库中出现过的 project scope；显示项目名/目录、project 记忆条数、最近活动与归档标记，当前项目排最前，其次是有记忆的项目与最近活跃项目。支持输入名称/路径/ID 过滤、`↑↓` 移动、`Enter` 切换、`Esc` 关闭；选择后整个管理台切换到该项目的 project scope（筛选、统计、概览注入、新建记忆的默认 scope 都跟随），选择记录保存在浏览器 `localStorage`；也可在右侧「项目」标签页点击「切换到此项目」。
-- **参与管理**：搜索与按 scope / source / pinned 筛选、排序；点击条目或「新建记忆」打开编辑抽屉，修改标题、关键词、正文、来源、置顶状态、scope，或删除记忆；Scope 下拉列出 `global` 与全部 project，可在 `global` 和任意项目之间移动（新建也可直接选目标；移动后立即更新归属与概览版本；目标 scope 已有同名记忆时会拒绝）。置顶/取消置顶即时生效并递增概览版本。
+- **参与管理**：搜索与按 scope / source / pinned 筛选、排序；点击条目或「新建记忆」打开编辑抽屉，修改标题、关键词、正文、来源、置顶状态、scope，或删除记忆；Scope 是与顶部项目选择器同款的搜索选择器，列出 `global` 与全部 project，支持按名称/路径/ID 过滤、`↑↓`/`Enter`/`Esc`，可在 `global` 和任意项目之间移动（新建也可直接选目标；移动后立即更新归属与概览版本；目标 scope 已有同名记忆时会拒绝）。置顶/取消置顶即时生效并递增概览版本。
 - **旁栏**：`注入概览` 查看实际注入的 `<memory_overview>` 原文；`运行状态` 查看 `runtime_status` 原始 JSON；`项目` 查看 `projects.json` 映射；`调试日志` 查看 `debug.log` 末尾。
 - 页面每 15 秒自动刷新状态。
 

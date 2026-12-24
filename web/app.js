@@ -28,6 +28,11 @@ const state = {
   projectOpen: false,
   projectSearch: "",
   projectHighlight: 0,
+  scopeOpen: false,
+  scopeSearch: "",
+  scopeHighlight: 0,
+  scopeValue: "global",
+  scopeOptions: [],
   filters: { q: "", scope: "all", source: "all", pin: "all", sort: "updated" },
 };
 
@@ -566,40 +571,180 @@ function findMemory(id) {
   return state.data?.memories.find((m) => m.id === id) || null;
 }
 
-function fillScopeOptions(m) {
+function buildScopeOptions(m) {
   const data = state.data || {};
   const projects = data.projects || [];
-  const options = [`<option value="global">global（全局，所有项目可见）</option>`];
+  const options = [
+    {
+      value: "global",
+      kind: "global",
+      title: "global（全局，所有项目可见）",
+      shortTitle: "global（全局）",
+      directory: "全局作用域 · 所有项目可见",
+      searchText: "global 全局 所有项目",
+    },
+  ];
   const seen = new Set();
   for (const p of projects) {
     const key = p.key;
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const base = projectTitle(p);
-    const dir = p.directory || key;
-    const suffix = p.active ? " · 当前项目" : "";
-    const archived = p.archived ? "（已归档）" : "";
-    options.push(
-      `<option value="project:${esc(key)}">project · ${esc(base)}${archived}${suffix} — ${esc(dir)}</option>`,
-    );
+    const name = projectTitle(p);
+    options.push({
+      value: `project:${key}`,
+      kind: "project",
+      title: name,
+      shortTitle: `project · ${name}${p.archived ? "（已归档）" : ""}`,
+      directory: p.directory || key,
+      count: p.count ?? 0,
+      active: !!p.active,
+      archived: !!p.archived,
+      lastActiveAt: p.lastActiveAt || p.updatedAt || null,
+      projectId: key,
+      searchText: `${name}\n${p.directory || ""}\n${key}\n${p.projectId || ""}`,
+    });
   }
-  const select = $("#fScope");
-  select.innerHTML = options.join("");
-  const ensureOption = (targetKey) => {
-    const value = `project:${targetKey}`;
-    if (![...select.options].some((o) => o.value === value)) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = `project · ${targetKey}`;
-      select.appendChild(opt);
-    }
-    return value;
-  };
-  if (m) {
-    select.value = m.scope === "global" ? "global" : ensureOption(m.scopeKey);
-  } else {
-    select.value = data.projectKey ? ensureOption(data.projectKey) : "global";
+  const targetKey = m && m.scope === "project" ? m.scopeKey : "";
+  if (targetKey && !seen.has(targetKey)) {
+    options.push({
+      value: `project:${targetKey}`,
+      kind: "project",
+      title: targetKey,
+      shortTitle: `project · ${targetKey}`,
+      directory: targetKey,
+      count: 0,
+      active: false,
+      archived: false,
+      lastActiveAt: null,
+      projectId: targetKey,
+      searchText: targetKey,
+    });
   }
+  return options;
+}
+
+function currentScopeOption() {
+  return state.scopeOptions.find((o) => o.value === state.scopeValue) || state.scopeOptions[0] || null;
+}
+
+function setScopeValue(value) {
+  const exists = state.scopeOptions.some((o) => o.value === value);
+  state.scopeValue = exists ? value : "global";
+  const opt = currentScopeOption();
+  const label = $("#scopeTriggerLabel");
+  if (label && opt) label.textContent = opt.shortTitle;
+  const trigger = $("#scopeTrigger");
+  if (trigger && opt) {
+    trigger.title = opt.kind === "global" ? opt.directory : `${opt.title}\n${opt.directory}\n${opt.value}`;
+  }
+}
+
+function filteredScopeOptions() {
+  const q = state.scopeSearch.trim().toLowerCase();
+  if (!q) return state.scopeOptions;
+  return state.scopeOptions.filter((o) =>
+    `${o.searchText || ""}\n${o.title || ""}\n${o.value || ""}`.toLowerCase().includes(q),
+  );
+}
+
+function renderScopeMenu() {
+  if (!state.scopeOpen) return;
+  const listEl = $("#scopeList");
+  const rows = filteredScopeOptions();
+  const total = state.scopeOptions.length;
+  $("#scopeCount").textContent = rows.length === total ? `共 ${total} 个` : `${rows.length} / ${total} 个`;
+  if (rows.length === 0) {
+    listEl.innerHTML = `<div class="project-menu-empty">没有匹配的 Scope</div>`;
+    state.scopeHighlight = 0;
+    return;
+  }
+  if (state.scopeHighlight >= rows.length) state.scopeHighlight = rows.length - 1;
+  if (state.scopeHighlight < 0) state.scopeHighlight = 0;
+  listEl.innerHTML = rows
+    .map((o, index) => {
+      if (o.kind === "global") {
+        return `
+        <button
+          type="button"
+          class="project-option ${state.scopeValue === o.value ? "active" : ""} ${index === state.scopeHighlight ? "highlighted" : ""}"
+          role="option"
+          aria-selected="${state.scopeValue === o.value ? "true" : "false"}"
+          data-scope-value="${esc(o.value)}"
+          data-index="${index}"
+        >
+          <div class="project-option-top">
+            <span class="project-option-name">${esc(o.title)}</span>
+            ${state.scopeValue === o.value ? `<span class="badge blue">当前</span>` : ""}
+          </div>
+          <div class="project-option-dir">${esc(o.directory)}</div>
+          <div class="project-option-meta">任意项目都可读取</div>
+        </button>`;
+      }
+      const tags = [
+        state.scopeValue === o.value ? `<span class="badge blue">当前</span>` : "",
+        o.active ? `<span class="badge purple">当前项目</span>` : "",
+        (o.count ?? 0) > 0 ? `<span class="badge green">${o.count} 条 project 记忆</span>` : "",
+        o.archived ? `<span class="badge gray">已归档</span>` : "",
+      ].join("");
+      const metaParts = [];
+      if (!(o.count > 0)) metaParts.push("无 project 记忆");
+      if (o.lastActiveAt) metaParts.push(`最近活动 ${relTime(o.lastActiveAt)}`);
+      return `
+      <button
+        type="button"
+        class="project-option ${state.scopeValue === o.value ? "active" : ""} ${index === state.scopeHighlight ? "highlighted" : ""}"
+        role="option"
+        aria-selected="${state.scopeValue === o.value ? "true" : "false"}"
+        data-scope-value="${esc(o.value)}"
+        data-index="${index}"
+        title="${esc(o.value)}"
+      >
+        <div class="project-option-top">
+          <span class="project-option-name">project · ${esc(o.title)}</span>
+          ${tags}
+        </div>
+        <div class="project-option-dir">${esc(o.directory)}</div>
+        ${metaParts.length ? `<div class="project-option-meta">${esc(metaParts.join(" · "))}</div>` : ""}
+      </button>`;
+    })
+    .join("");
+  listEl.querySelector(".project-option.highlighted")?.scrollIntoView({ block: "nearest" });
+}
+
+function openScopeMenu() {
+  state.scopeOpen = true;
+  state.scopeSearch = "";
+  $("#scopeSearch").value = "";
+  const rows = state.scopeOptions;
+  const selectedIndex = rows.findIndex((o) => o.value === state.scopeValue);
+  state.scopeHighlight = selectedIndex >= 0 ? selectedIndex : 0;
+  $("#scopeMenu").classList.remove("hidden");
+  $("#scopeTrigger").setAttribute("aria-expanded", "true");
+  renderScopeMenu();
+  $("#scopeSearch").focus();
+}
+
+function closeScopeMenu() {
+  if (!state.scopeOpen) return;
+  state.scopeOpen = false;
+  $("#scopeMenu").classList.add("hidden");
+  $("#scopeTrigger").setAttribute("aria-expanded", "false");
+}
+
+function resetScopePicker(m) {
+  state.scopeOptions = buildScopeOptions(m);
+  state.scopeOpen = false;
+  state.scopeSearch = "";
+  $("#scopeMenu").classList.add("hidden");
+  $("#scopeTrigger").setAttribute("aria-expanded", "false");
+  const initial = m
+    ? m.scope === "global"
+      ? "global"
+      : `project:${m.scopeKey}`
+    : state.data?.projectKey
+      ? `project:${state.data.projectKey}`
+      : "global";
+  setScopeValue(initial);
 }
 
 function openEditor(id) {
@@ -612,7 +757,7 @@ function openEditor(id) {
   }
   $("#editorTitle").textContent = m ? "编辑记忆" : "新建记忆";
   $("#fId").value = m?.id || "";
-  fillScopeOptions(m);
+  resetScopePicker(m);
   $("#fSource").value = m?.source || "auto";
   $("#fTitle").value = m?.title || "";
   $("#fKeywords").value = m ? m.keywords.join(", ") : "";
@@ -630,6 +775,7 @@ function openEditor(id) {
 
 function closeEditor() {
   state.editing = null;
+  closeScopeMenu();
   $("#drawer").classList.add("hidden");
   $("#drawerBackdrop").classList.add("hidden");
   document.body.style.overflow = "";
@@ -638,7 +784,7 @@ function closeEditor() {
 async function saveEditor(event) {
   event.preventDefault();
   const id = $("#fId").value.trim();
-  const scopeValue = $("#fScope").value;
+  const scopeValue = state.scopeValue || "global";
   const isGlobal = scopeValue === "global";
   const payload = {
     title: $("#fTitle").value,
@@ -758,6 +904,69 @@ function bindEvents() {
   });
   document.addEventListener("click", (event) => {
     if (state.projectOpen && !event.target.closest("#projectPicker")) closeProjectMenu();
+    if (state.scopeOpen && !event.target.closest("#scopePicker")) closeScopeMenu();
+  });
+  $("#scopeTrigger").addEventListener("click", () => {
+    if (state.scopeOpen) closeScopeMenu();
+    else openScopeMenu();
+  });
+  $("#scopeTrigger").addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!state.scopeOpen) openScopeMenu();
+    }
+  });
+  $("#scopeSearch").addEventListener("input", (event) => {
+    state.scopeSearch = event.target.value;
+    state.scopeHighlight = 0;
+    renderScopeMenu();
+  });
+  $("#scopeSearch").addEventListener("keydown", (event) => {
+    const rows = filteredScopeOptions();
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (rows.length) {
+        state.scopeHighlight = (state.scopeHighlight + 1) % rows.length;
+        renderScopeMenu();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (rows.length) {
+        state.scopeHighlight = (state.scopeHighlight - 1 + rows.length) % rows.length;
+        renderScopeMenu();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const picked = rows[state.scopeHighlight];
+      if (picked) {
+        setScopeValue(picked.value);
+        closeScopeMenu();
+        $("#scopeTrigger").focus();
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeScopeMenu();
+      $("#scopeTrigger").focus();
+    }
+  });
+  $("#scopeList").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-scope-value]");
+    if (!btn) return;
+    setScopeValue(btn.dataset.scopeValue);
+    closeScopeMenu();
+    $("#scopeTrigger").focus();
+  });
+  $("#scopeList").addEventListener("mousemove", (event) => {
+    const btn = event.target.closest("button[data-scope-value]");
+    if (!btn) return;
+    const index = Number(btn.dataset.index);
+    if (Number.isFinite(index) && index !== state.scopeHighlight) {
+      state.scopeHighlight = index;
+      for (const el of $("#scopeList").querySelectorAll(".project-option")) {
+        el.classList.toggle("highlighted", Number(el.dataset.index) === index);
+      }
+    }
   });
   $("#tab-projects").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-project]");
@@ -773,7 +982,13 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("#drawer").classList.contains("hidden")) closeEditor();
+    if (event.key !== "Escape") return;
+    if (state.scopeOpen) {
+      closeScopeMenu();
+      $("#scopeTrigger").focus();
+      return;
+    }
+    if (!$("#drawer").classList.contains("hidden")) closeEditor();
   });
 
   $("#searchInput").addEventListener("input", (event) => {
