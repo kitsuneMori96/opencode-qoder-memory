@@ -566,6 +566,42 @@ function findMemory(id) {
   return state.data?.memories.find((m) => m.id === id) || null;
 }
 
+function fillScopeOptions(m) {
+  const data = state.data || {};
+  const projects = data.projects || [];
+  const options = [`<option value="global">global（全局，所有项目可见）</option>`];
+  const seen = new Set();
+  for (const p of projects) {
+    const key = p.key;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const base = projectTitle(p);
+    const dir = p.directory || key;
+    const suffix = p.active ? " · 当前项目" : "";
+    const archived = p.archived ? "（已归档）" : "";
+    options.push(
+      `<option value="project:${esc(key)}">project · ${esc(base)}${archived}${suffix} — ${esc(dir)}</option>`,
+    );
+  }
+  const select = $("#fScope");
+  select.innerHTML = options.join("");
+  const ensureOption = (targetKey) => {
+    const value = `project:${targetKey}`;
+    if (![...select.options].some((o) => o.value === value)) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = `project · ${targetKey}`;
+      select.appendChild(opt);
+    }
+    return value;
+  };
+  if (m) {
+    select.value = m.scope === "global" ? "global" : ensureOption(m.scopeKey);
+  } else {
+    select.value = data.projectKey ? ensureOption(data.projectKey) : "global";
+  }
+}
+
 function openEditor(id) {
   const editing = id || null;
   state.editing = editing || "new";
@@ -576,15 +612,15 @@ function openEditor(id) {
   }
   $("#editorTitle").textContent = m ? "编辑记忆" : "新建记忆";
   $("#fId").value = m?.id || "";
-  $("#fScope").value = m?.scope || "project";
+  fillScopeOptions(m);
   $("#fSource").value = m?.source || "auto";
   $("#fTitle").value = m?.title || "";
   $("#fKeywords").value = m ? m.keywords.join(", ") : "";
   $("#fPinned").checked = !!m?.pinned;
   $("#fContent").value = m?.content || "";
   $("#fMeta").textContent = m
-    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)} · 切换为 global/project 时立即移动作用域`
-    : `新记忆默认写入当前项目的 project scope（${state.data?.projectDir || "—"}）；创建后也可随时修改 scope。`;
+    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)} · 保存时按所选 scope 立即移动到 global 或对应项目`
+    : `默认写入当前项目（${state.data?.projectDir || "—"}）；可在 Scope 里直接选择 global 或其他 project。`;
   $("#deleteBtn").classList.toggle("hidden", !m);
   $("#drawer").classList.remove("hidden");
   $("#drawerBackdrop").classList.remove("hidden");
@@ -602,11 +638,14 @@ function closeEditor() {
 async function saveEditor(event) {
   event.preventDefault();
   const id = $("#fId").value.trim();
+  const scopeValue = $("#fScope").value;
+  const isGlobal = scopeValue === "global";
   const payload = {
     title: $("#fTitle").value,
     content: $("#fContent").value,
     keywords: $("#fKeywords").value,
-    scope: $("#fScope").value,
+    scope: isGlobal ? "global" : "project",
+    scopeKey: isGlobal ? "" : scopeValue.replace(/^project:/, ""),
     source: $("#fSource").value,
     pinned: $("#fPinned").checked,
   };

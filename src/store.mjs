@@ -586,7 +586,8 @@ export class MemoryStore {
     const source = this.normalizeSource(input.source) ?? "auto";
     const pinned = this.normalizePinned(input.pinned) ?? 0;
     const scope = this.normalizeScope(input.scope) ?? "project";
-    const scopeKey = scope === "global" ? "" : this.projectKey;
+    const explicitScopeKey = input.scopeKey != null ? String(input.scopeKey).trim() : "";
+    const scopeKey = scope === "global" ? "" : explicitScopeKey || this.projectKey;
     const title = this.normalizeTitle(input.title, warnings);
     const content = this.normalizeContent(input.content);
     const keywords = this.normalizeKeywords(input.keywords, warnings, title);
@@ -636,7 +637,11 @@ export class MemoryStore {
     const reqSource = this.normalizeSource(input.source);
     const reqScope = this.normalizeScope(input.scope);
     const nextScope = reqScope ?? row.scope;
-    const nextScopeKey = nextScope === "global" ? "" : nextScope === row.scope ? row.scope_key : this.projectKey;
+    const explicitScopeKey = input.scopeKey != null ? String(input.scopeKey).trim() : "";
+    const nextScopeKey =
+      nextScope === "global"
+        ? ""
+        : explicitScopeKey || (row.scope === "project" ? row.scope_key : this.projectKey);
     const scopeChanged = nextScope !== row.scope || nextScopeKey !== row.scope_key;
     const warnings = [];
     const fields = [];
@@ -704,7 +709,8 @@ export class MemoryStore {
     this.db.prepare(`UPDATE memories SET ${fields.join(", ")} WHERE id = ?`).run(...values);
     const updated = this.getMemoryRow(row.id);
     const adjusted = warnings.length ? ` (adjusted: ${warnings.join("; ")})` : "";
-    const moved = scopeChanged ? ` (scope ${row.scope} -> ${nextScope})` : "";
+    const scopeTarget = nextScope === "project" && nextScopeKey ? ` ${nextScopeKey}` : "";
+    const moved = scopeChanged ? ` (scope ${row.scope} -> ${nextScope}${scopeTarget})` : "";
     return {
       success: true,
       id: row.id,

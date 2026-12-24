@@ -623,6 +623,7 @@ export function createMemoryWebServer(store) {
           content: body.content,
           keywords: body.keywords,
           scope: body.scope,
+          scopeKey: body.scopeKey,
           source: body.source,
           pinned: body.pinned,
         });
@@ -647,6 +648,7 @@ export function createMemoryWebServer(store) {
           content: body.content,
           keywords: body.keywords,
           scope: body.scope,
+          scopeKey: body.scopeKey,
           source: body.source,
           pinned: body.pinned,
         });

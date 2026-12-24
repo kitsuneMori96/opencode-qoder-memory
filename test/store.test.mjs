@@ -119,6 +119,21 @@ describe("MemoryStore CRUD", () => {
     const same = store.updateMemory({ id: minimal.id, scope: "project", title: "最小记忆再改" });
     assert.equal(same.memory.title, "最小记忆再改");
 
+    // Move to an arbitrary project scope key (and create directly there).
+    const foreign = store.createMemory({ title: "外部项目记忆", content: "c", scope: "global" });
+    const movedOut = store.updateMemory({ id: foreign.id, scope: "project", scopeKey: "id:otherproj" });
+    assert.equal(movedOut.memory.scope, "project");
+    assert.equal(movedOut.memory.scopeKey, "id:otherproj");
+    assert.match(movedOut.message, /scope global -> project id:otherproj/);
+    assert.throws(() => store.updateMemory({ id: foreign.id, content: "x" }), /another workspace scope/);
+    const direct = store.createMemory({
+      title: "直接写入外部项目",
+      content: "c",
+      scope: "project",
+      scopeKey: "id:otherproj",
+    });
+    assert.equal(direct.memory.scopeKey, "id:otherproj");
+
     // Hard errors.
     assert.throws(() => store.createMemory({ title: "", content: "c" }), /title is required/);
     assert.throws(() => store.createMemory({ title: "t", content: "" }), /content is required/);

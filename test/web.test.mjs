@@ -142,6 +142,26 @@ describe("management web API", () => {
     assert.equal(deleted.status, 200);
     const deletedBody = await deleted.json();
     assert.equal(deletedBody.state.memories.length, 0);
+
+    // Move a memory from global to an arbitrary project scope key via the API.
+    const created2 = await fetch(`${web.base}/api/memories`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "跨项目移动", content: "移动到外部项目。", scope: "global", source: "user" }),
+    });
+    const id2 = (await created2.json()).result.id;
+    const movedOut = await fetch(`${web.base}/api/memories/${encodeURIComponent(id2)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "project", scopeKey: "id:otherproj" }),
+    });
+    assert.equal(movedOut.status, 200);
+    const movedOutBody = await movedOut.json();
+    assert.equal(movedOutBody.result.memory.scopeKey, "id:otherproj");
+    assert.ok(!movedOutBody.state.memories.some((m) => m.id === id2));
+    const otherState = await (await fetch(`${web.base}/api/state?project=id:otherproj`)).json();
+    assert.equal(otherState.projectKey, "id:otherproj");
+    assert.ok(otherState.memories.some((m) => m.id === id2 && m.scopeKey === "id:otherproj"));
   });
 
   it("rejects malformed or cross-origin mutations and unknown routes", async () => {
