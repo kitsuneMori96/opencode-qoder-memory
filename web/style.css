@@ -542,7 +542,7 @@ code,
 /* ---------- stats ---------- */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -735,6 +735,11 @@ code,
   font-size: 11.5px;
   color: var(--muted);
   font-family: var(--mono);
+}
+.memory-meta.memory-usage {
+  margin-top: 2px;
+  font-family: inherit;
+  color: var(--muted);
 }
 
 .memory-actions {
@@ -998,6 +1003,102 @@ code,
 .toast.error {
   background: var(--red);
   color: #fff;
+}
+
+/* ---------- usage tab ---------- */
+.usage-funnel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+}
+.usage-step {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 10px;
+  align-items: baseline;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.usage-step span {
+  color: var(--muted);
+}
+.usage-step strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-step em {
+  grid-column: 1 / -1;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.usage-kpi {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.usage-kpi span {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.usage-kpi strong {
+  color: var(--text);
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-heading {
+  font-size: 12.5px;
+  margin: 12px 0 5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.usage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+.usage-row:hover {
+  background: var(--panel-2);
+}
+.usage-row.static {
+  cursor: default;
+}
+.usage-row.zero {
+  border-color: var(--red);
+  background: var(--red-bg);
+}
+.usage-row-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.usage-row-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 1120px) {

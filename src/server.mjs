@@ -59,6 +59,39 @@ function recordMcpCall(store, name, ok, errorMessage) {
   }
 }
 
+function resolveUsageSession(store) {
+  try {
+    const env = store.env || process.env;
+    const explicit = env.OPENCODE_MEMORY_SESSION_ID || env.OPENCODE_SESSION_ID;
+    if (explicit) return String(explicit).trim();
+    // MCP tool calls do not carry a session id; use the session the plugin
+    // most recently injected the overview into (same project preferred).
+    return store.getRecentActiveSession?.(store.projectKey) || null;
+  } catch {
+    return null;
+  }
+}
+
+function recordMemoryRead(store, tool, memories, options = {}) {
+  try {
+    const sessionId = resolveUsageSession(store);
+    const ids = (Array.isArray(memories) ? memories : []).map((m) => m?.id).filter(Boolean);
+    if (ids.length > 0) {
+      store.recordMemoryUsage?.(ids, { kind: "retrieved", tool, sessionId });
+    }
+    if (tool === "SearchMemory") {
+      // Log every search, including zero-hit ones, to surface vocabulary gaps.
+      store.recordMemorySearch?.({
+        query: options.query ?? "",
+        memoryIds: ids,
+        sessionId,
+      });
+    }
+  } catch {
+    // Usage telemetry must never break tool calls.
+  }
+}
+
 export function initMcpRuntime(store) {
   try {
     // Keep the persisted totals across MCP process restarts so the management
@@ -92,10 +125,12 @@ export async function executeTool(store, name, args = {}) {
     if (name === "GetMemory") {
       if (!Array.isArray(input.titles)) throw new MemoryError("titles is required and must be an array of strings");
       const result = store.getMemoriesByTitles(input.titles);
+      recordMemoryRead(store, "GetMemory", result.memories);
       return ok(renderGetResult(result, input.titles));
     }
     if (name === "SearchMemory") {
       const result = await store.searchMemory({ query: input.query });
+      recordMemoryRead(store, "SearchMemory", result.memories, { query: result.query });
       return ok(renderSearchResult(result));
     }
     if (name === "SaveMemory") {

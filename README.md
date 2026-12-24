@@ -18,7 +18,7 @@
 `kv` 表仅存概览版本号。
 
 - `GetMemory(titles)`：按精确标题读取正文（大小写不敏感，1–5 个）。
-- `SearchMemory(query)`：一句完整的主题描述。查询先过滤问句虚词（`怎么/什么/如何/怎么办` 等）与孤立单字，避免「记忆怎么写」这类标题被问句误命中；FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；仅当没有字段命中时才用正文结果，并裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；默认返回最多 3 条正文。
+- `SearchMemory(query)`：一句完整的主题描述。查询先过滤问句虚词（`怎么/什么/如何/怎么办` 等）与孤立单字，避免「记忆怎么写」这类标题被问句误命中；FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；在相关度相同或接近时，历史使用热度（读取 × 3 + 搜索命中 × 2，不含仅暴露）作为有上限的加权参与排序，不会压过更相关的字段命中；仅当没有字段命中时才用正文结果，并按 bm25 归一化分数 + 使用热度排序，裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；默认返回最多 3 条正文。
 - `SaveMemory(id?, title, content, keywords?, scope?, source?, pinned?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`；`pinned=true` 表示始终出现在概览。
 - `DeleteMemory(id)`：按 id 删除。提示词约束只在用户要求或记录明确过时/冲突时使用。
 
@@ -77,7 +77,7 @@ test/              node:test 测试（store / MCP stdio / plugin / web）
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按更新时间填满预算，展示不下的由 `SearchMemory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按使用热度（读取 × 3 + 搜索命中 × 2，不含暴露；同分按更新时间）排序后填满预算，展示不下的由 `SearchMemory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
 - **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）时进入上下文。
 - **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
@@ -126,10 +126,10 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
   - 插件：是否活跃（按最后 `context` hook 时间判断）、注入次数 / 会话数 / 错误数、最后注入的概览版本是否与数据库当前版本一致（不一致说明要等下一用户回合刷新，或插件未运行）。
   - MCP：启动时间、最后工具调用与工具名、各工具累计调用次数、错误与最近错误。
   - 概览：显示数 / 总数、未列出（被预算或条数上限隐藏）数量、pinned 分布、是否触发整理阈值。
-- **统计**：记忆总数 / 全局与项目分布 / pinned / `user` 与 `auto` 来源 / 正文规模 / DB 大小 / 最近 7 天更新数。
+- **统计**：记忆总数 / 全局与项目分布 / pinned / `user` 与 `auto` 来源 / 正文规模 / DB 大小 / 最近 7 天更新数 / 已读取记忆数与读取次数 / 只看未取与零命中搜索数。
 - **切换项目**：顶部「项目」是带搜索的选择器，列出 OpenCode 项目库（`opencode.db` 的 `project` 表）中的全部项目，并合并 `projects.json` 与数据库中出现过的 project scope；显示项目名/目录、project 记忆条数、最近活动与归档标记，当前项目排最前，其次是有记忆的项目与最近活跃项目。支持输入名称/路径/ID 过滤、`↑↓` 移动、`Enter` 切换、`Esc` 关闭；选择后整个管理台切换到该项目的 project scope（筛选、统计、概览注入、新建记忆的默认 scope 都跟随），选择记录保存在浏览器 `localStorage`；也可在右侧「项目」标签页点击「切换到此项目」。
-- **参与管理**：搜索与按 scope / source / pinned 筛选、排序；点击条目或「新建记忆」打开编辑抽屉，修改标题、关键词、正文、来源、置顶状态、scope，或删除记忆；Scope 是与顶部项目选择器同款的搜索选择器，列出 `global` 与全部 project，支持按名称/路径/ID 过滤、`↑↓`/`Enter`/`Esc`，可在 `global` 和任意项目之间移动（新建也可直接选目标；移动后立即更新归属与概览版本；目标 scope 已有同名记忆时会拒绝）。置顶/取消置顶即时生效并递增概览版本。
-- **旁栏**：`注入概览` 查看实际注入的 `<memory_overview>` 原文；`运行状态` 查看 `runtime_status` 原始 JSON；`项目` 查看 `projects.json` 映射；`调试日志` 查看 `debug.log` 末尾。
+- **参与管理**：搜索与按 scope / source / pinned / 使用状态（已读取正文、只看未取、仅搜索命中、从未读取）筛选，按使用热度 / 最近更新 / 最近使用 / 读取次数 / 标题 / 正文长度排序；列表条目显示「常用 / 已读取 / 只看未取 / 仅搜索命中 / 未使用」徽标及暴露 / 读取 / 搜索命中次数；点击条目或「新建记忆」打开编辑抽屉，修改标题、关键词、正文、来源、置顶状态、scope，或删除记忆；Scope 是与顶部项目选择器同款的搜索选择器，列出 `global` 与全部 project，支持按名称/路径/ID 过滤、`↑↓`/`Enter`/`Esc`，可在 `global` 和任意项目之间移动（新建也可直接选目标；移动后立即更新归属与概览版本；目标 scope 已有同名记忆时会拒绝）。置顶/取消置顶即时生效并递增概览版本。
+- **旁栏**：`注入概览` 查看实际注入的 `<memory_overview>` 原文；`记忆使用` 查看暴露→读取→搜索命中的漏斗、使用最多的记忆、只看未取、仅搜索命中（未进概览）、最近搜索记录与零命中查询；`运行状态` 查看 `runtime_status` 原始 JSON；`项目` 查看 `projects.json` 映射；`调试日志` 查看 `debug.log` 末尾。
 - 页面每 15 秒自动刷新状态。
 
 **运行状态如何记录**
@@ -140,13 +140,23 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
 - `mcp`：stdio 服务启动时只刷新 `startedAt` / `pid`，调用计数与最后调用跨进程保留（新会话启动不会清零）；每次 `tools/call` 立即更新 `lastCallAt` / `lastTool` / `calls.byTool` / `errors`。
 - 升级代码后需要 `opencode reload`（或重连 MCP）才会开始写入运行状态；在此之前管理台显示「未检测到上报」。
 
+**记忆使用如何统计**（与 `memories` 同一个 SQLite）：
+
+- `memory_usage` / `memory_usage_sessions`：按记忆聚合的 `exposed_count`（暴露）/ `retrieved_count`（读取正文）/ `search_hit_count`（其中 `SearchMemory` 命中）/ `last_used_at`，以及按会话去重的次数；`exposed_last_at` / `retrieved_last_at` 记录最近时间。`active_sessions` 由插件在 `context` hook 记录最近活跃会话，供不带 session id 的 MCP 工具调用归属（同项目优先，近似时间窗口）。
+- `memory_search_log`：每次 `SearchMemory` 的查询、命中数与返回的记忆 id（含零命中），用于反推关键词缺口。
+- **暴露**：插件在每次请求实际把概览挂入 `system` 时，按概览里的记忆 id 累加暴露；只看到标题不算使用。
+- **读取**：MCP 的 `GetMemory` / `SearchMemory` 成功返回正文时，按返回的记忆 id 累加读取；`SearchMemory` 同时累加搜索命中并写搜索日志。失败调用与空结果不计读取。
+- 使用热度 = `读取 × 3 + 搜索命中 × 2`，仅用于搜索与概览排序；暴露不参与，避免「暴露越多越靠前」的自增强循环。`OPENCODE_MEMORY_USAGE=0` 可关闭插件侧的暴露与活跃会话记录。
+- `/api/state` 额外返回 `usage.summary`（总暴露/读取/搜索命中、已读取记忆数、只看未取、从未暴露、仅搜索命中、从未读取、会话数、搜索次数与零命中数）、`usage.recentSearches`（最近 20 条搜索）、每条记忆的 `usage` 与 `usageScore`。
+- 尚未实现：回答引用（标题/关键词/正文重合或 LLM 评审）检测、写入/删除生命周期时间线；当前口径只回答「模型有没有看到标题、有没有取回正文、搜索是否命中」。
+
 **HTTP API**（供页面与脚本使用）：
 
 所有接口都接受 `?project=<项目选择>`（也可用请求头 `X-Memory-Project`），值为 `id:<projectId>`、`projectId`、项目目录路径或 project scope key；省略时使用启动时的默认项目。未知项目返回 400。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/state` | 全量状态：统计、健康判断、运行时、项目列表、调试日志、全部可见记忆正文 |
+| GET | `/api/state` | 全量状态：统计、健康判断、运行时、项目列表、调试日志、全部可见记忆正文及 `usage` / 每条记忆的 `usage` |
 | POST | `/api/memories` | 新建记忆（`title`/`content`/`keywords`/`scope`/`scopeKey`/`source`/`pinned`；`scope=project` 时默认当前项目，可用 `scopeKey` 指定任意项目） |
 | PUT | `/api/memories/:id` | 更新选中项目可见的记忆（`title`/`content`/`keywords`/`scope`/`scopeKey`/`source`/`pinned`，部分字段；`scope=project` 时 `scopeKey` 可指定任意项目，缺省为当前项目） |
 | DELETE | `/api/memories/:id` | 删除选中项目可见的记忆 |
@@ -209,7 +219,7 @@ node src/cli.mjs web [--project <dir>] [--port 8788] [--host 127.0.0.1]
 npm test
 ```
 
-- `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索与字段优先排序、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）。
-- `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数。
-- `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置、插件运行状态上报。
-- `test/web.test.mjs`：管理台静态资源、`/api/state` 快照与统计、记忆增删改与置顶、CSRF/错误请求拒绝、插件与 MCP 运行状态健康判断。
+- `test/store.test.mjs`：分词、CRUD、scope 隔离、标题唯一、软限制、FTS 检索与字段优先排序、概览截断、v2→v3 迁移（备份/保留核心字段/删除旧表与旧列/旧镜像改名）、使用统计（暴露/读取/搜索/会话/零命中）、使用热度参与搜索与概览排序。
+- `test/mcp.test.mjs`：真实子进程 stdio 端到端（`initialize`/`tools/list`/`tools/call`、未知方法 `-32601`）、固定提示预算、`executeTool` 错误参数、读取与搜索使用遥测及会话归属。
+- `test/plugin.test.mjs`：概览系统块字节级稳定、不改写 user 消息、不自动注入正文、去重、概览刷新、压缩重置、插件运行状态上报、每次请求的概览暴露记录（不把暴露算作读取）。
+- `test/web.test.mjs`：管理台静态资源、`/api/state` 快照与统计、记忆增删改与置顶、CSRF/错误请求拒绝、插件与 MCP 运行状态健康判断、记忆使用统计与最近搜索。

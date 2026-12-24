@@ -205,6 +205,53 @@ describe("OpenCode plugin: context injection", () => {
     }
   });
 
+  it("records overview exposure per request for usage analytics", async () => {
+    seed();
+    const { ctx, hooks } = createFakeCtx({ directory: projectDir });
+    const cleanup = await plugin.setup(ctx);
+    try {
+      const onContext = hooks.get("context");
+      const user = { id: "u1", role: "user", content: [{ type: "text", text: "今天做什么" }] };
+      const event1 = { sessionID: "ses_usage", messages: [user], system: [] };
+      await onContext(event1);
+      assert.equal(event1.system.length, 1);
+
+      // A tool-loop step / repeated request with the overview counts again.
+      const event2 = { sessionID: "ses_usage", messages: [user], system: [] };
+      await onContext(event2);
+      // No system array means the overview was not attached to that request.
+      const event3 = { sessionID: "ses_usage", messages: [user] };
+      await onContext(event3);
+
+      const store = new MemoryStore({ home, projectDir, env: process.env });
+      try {
+        const usage = store.getMemoryUsage();
+        const rows = store.db.prepare("SELECT id, title FROM memories ORDER BY title").all();
+        assert.equal(rows.length, 2);
+        for (const row of rows) {
+          const entry = usage.get(row.id);
+          assert.ok(entry, `missing usage for ${row.title}`);
+          assert.equal(entry.exposedCount, 2, "each request carrying the overview counts once");
+          assert.equal(entry.retrievedCount, 0, "exposure must not be counted as retrieval");
+          assert.equal(entry.exposedSessions, 1);
+        }
+        const sessions = store.db
+          .prepare("SELECT kind, session_id, count FROM memory_usage_sessions ORDER BY kind, memory_id")
+          .all();
+        assert.ok(sessions.length >= 2);
+        assert.ok(sessions.every((s) => s.kind === "exposed" && s.session_id === "ses_usage" && s.count === 2));
+        assert.equal(store.getRecentActiveSession(store.projectKey), "ses_usage");
+        const counters = store.getUsageCounters();
+        assert.equal(counters.sessions.exposed, 1);
+        assert.equal(counters.sessions.retrieved, 0);
+      } finally {
+        store.close();
+      }
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("records runtime telemetry for the management web", async () => {
     seed();
     const { ctx, hooks } = createFakeCtx({ directory: projectDir });

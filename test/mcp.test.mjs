@@ -263,6 +263,59 @@ describe("executeTool in-process", () => {
     }
   });
 
+  it("records retrieval and search usage telemetry with the active session", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-usage-"));
+    const store = new MemoryStore({ home, projectDir: home, env: {} });
+    try {
+      initMcpRuntime(store);
+      const created = store.createMemory({
+        title: "部署检查清单",
+        content: "发布前先备份，再停旧服务。",
+        keywords: "部署, 发布",
+        scope: "global",
+      });
+      store.recordActiveSession("ses_usage", store.projectKey);
+
+      const got = await executeTool(store, "GetMemory", { titles: ["部署检查清单"] });
+      assert.equal(got.isError, undefined);
+      let usage = store.getMemoryUsage().get(created.id);
+      assert.equal(usage.retrievedCount, 1);
+      assert.equal(usage.searchHitCount, 0);
+      assert.equal(usage.retrievedSessions, 1);
+
+      const searched = await executeTool(store, "SearchMemory", { query: "部署前备份" });
+      assert.equal(searched.isError, undefined);
+      usage = store.getMemoryUsage().get(created.id);
+      assert.equal(usage.retrievedCount, 2, "SearchMemory returns the body, so it also counts as retrieval");
+      assert.equal(usage.searchHitCount, 1);
+
+      const zero = await executeTool(store, "SearchMemory", { query: "量子纠缠火箭发动机" });
+      assert.equal(zero.isError, undefined);
+      assert.equal(store.getMemoryUsage().get(created.id).retrievedCount, 2);
+
+      const recent = store.listRecentSearches(5);
+      assert.equal(recent.length, 2);
+      assert.equal(recent[0].query, "量子纠缠火箭发动机");
+      assert.equal(recent[0].hitCount, 0);
+      assert.equal(recent[0].sessionId, "ses_usage");
+      assert.equal(recent[1].hitCount, 1);
+      assert.deepEqual(recent[1].memoryIds, [created.id]);
+
+      const counters = store.getUsageCounters();
+      assert.deepEqual(counters.sessions, { exposed: 0, retrieved: 1 });
+      assert.deepEqual(counters.searches, { total: 2, zeroHit: 1 });
+
+      // Failed calls and misses do not count as retrieval.
+      await executeTool(store, "GetMemory", { titles: ["不存在的标题"] });
+      await executeTool(store, "GetMemory", { titles: "not-an-array" });
+      assert.equal(store.getMemoryUsage().get(created.id).retrievedCount, 2);
+      assert.equal(store.listRecentSearches(5).length, 2);
+    } finally {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("returns error text for invalid arguments", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "ocmem-tool-home-"));
     const store = new MemoryStore({ home, projectDir: home, env: {} });

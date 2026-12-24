@@ -315,6 +315,135 @@ describe("MemoryStore CRUD", () => {
   });
 });
 
+describe("memory usage analytics and usage-aware ranking", () => {
+  function withStore(env, fn) {
+    const home = tempDir("ocmem-usage-");
+    const projectDir = tempDir("ocmem-usage-proj-");
+    const store = new MemoryStore({ home, projectDir, env: env || {} });
+    return Promise.resolve()
+      .then(() => fn(store, home, projectDir))
+      .finally(() => {
+        store.close();
+        rmSync(home, { recursive: true, force: true });
+        rmSync(projectDir, { recursive: true, force: true });
+      });
+  }
+
+  it("records exposures, retrievals, searches and sessions separately", async () => {
+    await withStore({}, (store) => {
+      const a = store.createMemory({ title: "运行时偏好", content: "中文简洁回答。", keywords: "偏好", scope: "global" });
+      const b = store.createMemory({ title: "部署流程", content: "先停旧服务再发布。", keywords: "部署", scope: "global" });
+
+      store.recordActiveSession("ses_a", "id:other");
+      store.recordActiveSession("ses_b", store.projectKey);
+      assert.equal(store.getRecentActiveSession(store.projectKey), "ses_b");
+
+      store.recordMemoryUsage([a.id, b.id], { kind: "exposed", sessionId: "ses_b" });
+      store.recordMemoryUsage([a.id, b.id], { kind: "exposed", sessionId: "ses_b" });
+      store.recordMemoryUsage([a.id], { kind: "retrieved", tool: "GetMemory", sessionId: "ses_b" });
+      store.recordMemoryUsage([b.id], { kind: "retrieved", tool: "SearchMemory", sessionId: "ses_c" });
+
+      assert.equal(store.recordMemorySearch({ query: "部署流程", memoryIds: [b.id], sessionId: "ses_c" }), true);
+      assert.equal(store.recordMemorySearch({ query: "不存在的主题", memoryIds: [], sessionId: "ses_c" }), true);
+
+      const usage = store.getMemoryUsage();
+      const ua = usage.get(a.id);
+      const ub = usage.get(b.id);
+      assert.equal(ua.exposedCount, 2);
+      assert.equal(ua.exposedSessions, 1);
+      assert.equal(ua.retrievedCount, 1);
+      assert.equal(ua.retrievedSessions, 1);
+      assert.equal(ua.searchHitCount, 0);
+      assert.ok(ua.lastUsedAt);
+      assert.equal(ub.exposedCount, 2);
+      assert.equal(ub.retrievedCount, 1);
+      assert.equal(ub.searchHitCount, 1);
+      assert.equal(ub.retrievedSessions, 1);
+
+      const counters = store.getUsageCounters();
+      assert.deepEqual(counters.sessions, { exposed: 1, retrieved: 2 });
+      assert.deepEqual(counters.searches, { total: 2, zeroHit: 1 });
+
+      const recent = store.listRecentSearches(5);
+      assert.equal(recent[0].query, "不存在的主题");
+      assert.equal(recent[0].hitCount, 0);
+      assert.equal(recent[1].hitCount, 1);
+      assert.deepEqual(recent[1].memoryIds, [b.id]);
+      assert.equal(recent[1].sessionId, "ses_c");
+
+      // Unknown memory ids (e.g. deleted while a request was in flight) are ignored.
+      assert.equal(store.recordMemoryUsage(["mem_missing"], { kind: "retrieved" }).updated, 0);
+    });
+  });
+
+  it("boosts frequently retrieved memories in search ranking without overriding relevance", async () => {
+    await withStore({}, async (store) => {
+      const first = store.createMemory({
+        title: "部署流程规范",
+        content: "发布前先在维护窗口检查配置，然后执行部署脚本。",
+        keywords: "部署, 发布",
+        scope: "global",
+      });
+      const second = store.createMemory({
+        title: "部署流程清单",
+        content: "发布前先在维护窗口检查配置，然后执行部署脚本。",
+        keywords: "部署, 发布",
+        scope: "global",
+      });
+      // A content-only memory with many hits should still not beat title matches.
+      store.createMemory({
+        title: "随手记录",
+        content: "部署 流程 部署 流程 部署 流程",
+        keywords: "杂项",
+        scope: "global",
+      });
+
+      const before = await store.searchMemory({ query: "部署流程" });
+      assert.deepEqual(before.memories.map((m) => m.id).sort(), [first.id, second.id].sort());
+      const originallyFirst = before.memories[0].id;
+      const originallySecond = before.memories[1].id;
+
+      // Retrieve the memory that used to rank second several times.
+      for (let i = 0; i < 3; i += 1) {
+        store.recordMemoryUsage([originallySecond], { kind: "retrieved", tool: "GetMemory" });
+      }
+      // Exposure alone must not affect ranking.
+      for (let i = 0; i < 10; i += 1) {
+        store.recordMemoryUsage([originallyFirst], { kind: "exposed" });
+      }
+
+      const after = await store.searchMemory({ query: "部署流程" });
+      assert.equal(after.memories[0].id, originallySecond);
+      assert.ok(!after.memories.some((m) => m.title === "随手记录"));
+    });
+  });
+
+  it("keeps frequently retrieved memories inside the overview budget", async () => {
+    await withStore({ OPENCODE_MEMORY_OVERVIEW_LIMIT: "1" }, (store) => {
+      const used = store.createMemory({
+        title: "常用排障手册",
+        content: "遇到问题先看日志。",
+        keywords: "排障",
+        scope: "global",
+      });
+      // Newer memory that is only exposed (never retrieved) must not displace the used one.
+      const newer = store.createMemory({
+        title: "新写入但未使用",
+        content: "刚写进来的内容。",
+        keywords: "新",
+        scope: "global",
+      });
+      store.recordMemoryUsage([used.id], { kind: "retrieved", tool: "GetMemory" });
+      for (let i = 0; i < 5; i += 1) store.recordMemoryUsage([newer.id], { kind: "exposed" });
+
+      const ov = store.getOverview();
+      assert.equal(ov.total, 2);
+      assert.deepEqual(ov.global.map((m) => m.id), [used.id]);
+      assert.equal(ov.truncated, true);
+    });
+  });
+});
+
 describe("v2 to v3 migration", () => {
   it("backs up the old DB, keeps active core fields, and drops legacy structures", () => {
     const home = tempDir("ocmem-mig-");

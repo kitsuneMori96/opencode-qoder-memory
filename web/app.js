@@ -33,7 +33,7 @@ const state = {
   scopeHighlight: 0,
   scopeValue: "global",
   scopeOptions: [],
-  filters: { q: "", scope: "all", source: "all", pin: "all", sort: "updated" },
+  filters: { q: "", scope: "all", source: "all", pin: "all", usage: "all", sort: "usage" },
 };
 
 function projectQuery() {
@@ -351,9 +351,33 @@ function renderHealth() {
   $("#healthGrid").innerHTML = pluginCard + mcpCard + overviewCard;
 }
 
+function usageOf(m) {
+  return (
+    m?.usage || {
+      exposedCount: 0,
+      retrievedCount: 0,
+      searchHitCount: 0,
+      lastUsedAt: null,
+      exposedSessions: 0,
+      retrievedSessions: 0,
+    }
+  );
+}
+
+function usageStatus(m) {
+  const u = usageOf(m);
+  if (u.retrievedCount > 0) {
+    if (u.exposedCount === 0) return { key: "hidden", label: "仅搜索命中", cls: "purple" };
+    return { key: "used", label: u.retrievedCount >= 3 ? "常用" : "已读取", cls: "green" };
+  }
+  if (u.exposedCount > 0) return { key: "exposed", label: "只看未取", cls: "amber" };
+  return { key: "unused", label: "未使用", cls: "gray" };
+}
+
 function renderStats() {
   const s = state.data.stats;
   const c = s.counts;
+  const u = state.data.usage?.summary || {};
   const cards = [
     {
       label: "记忆总数",
@@ -385,6 +409,16 @@ function renderStats() {
       value: s.recent7d,
       sub: `DB ${fmtBytes(s.dbSizeBytes)}${s.updatedAt ? ` · 最后 ${relTime(s.updatedAt)}` : ""}`,
     },
+    {
+      label: "已读取记忆",
+      value: `${u.usedMemories ?? 0} / ${u.total ?? 0}`,
+      sub: `读取 ${u.retrievedTotal ?? 0} 次 · 搜索命中 ${u.searchHitTotal ?? 0} 次 · ${u.retrievedSessions ?? 0} 个会话`,
+    },
+    {
+      label: "只看未取 / 零命中",
+      value: `${u.exposedOnly ?? 0} / ${u.searchesZeroHit ?? 0}`,
+      sub: `暴露 ${u.exposedTotal ?? 0} 条次 · 从未暴露 ${u.neverExposed ?? 0} 条 · 搜索 ${u.searchesTotal ?? 0} 次`,
+    },
   ];
   $("#statsGrid").innerHTML = cards
     .map(
@@ -406,12 +440,30 @@ function filteredMemories() {
     if (f.source !== "all" && m.source !== f.source) return false;
     if (f.pin === "pinned" && !m.pinned) return false;
     if (f.pin === "unpinned" && m.pinned) return false;
+    const u = usageOf(m);
+    if (f.usage === "retrieved" && u.retrievedCount <= 0) return false;
+    if (f.usage === "exposed_only" && !(u.exposedCount > 0 && u.retrievedCount === 0)) return false;
+    if (f.usage === "hidden_used" && !(u.exposedCount === 0 && u.retrievedCount > 0)) return false;
+    if (f.usage === "unused" && u.retrievedCount > 0) return false;
     if (!q) return true;
     const haystack = `${m.title}\n${m.keywords.join(" ")}\n${m.content}\n${m.id}`.toLowerCase();
     return haystack.includes(q);
   });
+  const time = (iso) => Date.parse(iso || "") || 0;
   const sorters = {
-    updated: (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.title.localeCompare(b.title),
+    usage: (a, b) =>
+      (b.usageScore || 0) - (a.usageScore || 0) ||
+      usageOf(b).retrievedCount - usageOf(a).retrievedCount ||
+      time(b.updatedAt) - time(a.updatedAt) ||
+      a.title.localeCompare(b.title, "zh-CN"),
+    updated: (a, b) => time(b.updatedAt) - time(a.updatedAt) || a.title.localeCompare(b.title),
+    lastUsed: (a, b) =>
+      time(usageOf(b).lastUsedAt) - time(usageOf(a).lastUsedAt) ||
+      time(b.updatedAt) - time(a.updatedAt),
+    retrieved: (a, b) =>
+      usageOf(b).retrievedCount - usageOf(a).retrievedCount ||
+      usageOf(b).exposedCount - usageOf(a).exposedCount ||
+      time(b.updatedAt) - time(a.updatedAt),
     title: (a, b) => a.title.localeCompare(b.title, "zh-CN"),
     size: (a, b) => b.content.length - a.content.length,
   };
@@ -431,6 +483,9 @@ function renderMemories() {
   listEl.innerHTML = rows
     .map((m) => {
       const excerpt = m.content.replace(/\s+/g, " ").slice(0, 180);
+      const u = usageOf(m);
+      const st = usageStatus(m);
+      const usedText = u.lastUsedAt ? `最近使用 ${relTime(u.lastUsedAt)}` : "尚未被读取";
       return `
       <div class="memory-item">
         <div class="memory-main" data-action="edit" data-id="${esc(m.id)}">
@@ -438,10 +493,12 @@ function renderMemories() {
             <span class="memory-title">${esc(m.title)}</span>
             <span class="badge ${m.scope === "global" ? "purple" : "blue"}">${esc(m.scope)}</span>
             <span class="badge ${m.source === "user" ? "green" : "gray"}">${esc(m.source)}</span>
+            <span class="badge ${st.cls}">${esc(st.label)}</span>
             ${m.pinned ? `<span class="badge amber">pinned</span>` : ""}
           </div>
           <div class="memory-excerpt">${esc(excerpt)}</div>
           <div class="memory-meta">${esc(m.id)} · ${m.content.length} 字符 · 更新 ${relTime(m.updatedAt)}</div>
+          <div class="memory-meta memory-usage">暴露 ${u.exposedCount} · 读取 ${u.retrievedCount}（搜索命中 ${u.searchHitCount}） · ${esc(usedText)}</div>
         </div>
         <div class="memory-actions">
           <button type="button" class="btn ghost" data-action="pin" data-id="${esc(m.id)}">${m.pinned ? "取消置顶" : "置顶"}</button>
@@ -454,9 +511,86 @@ function renderMemories() {
   listEl.scrollTop = prevScroll;
 }
 
+function renderUsageTab() {
+  const d = state.data;
+  const u = d.usage?.summary || {};
+  const memories = d.usage?.memories || d.memories || [];
+  const searches = d.usage?.recentSearches || [];
+  const topUsed = memories
+    .filter((m) => usageOf(m).retrievedCount > 0)
+    .sort(
+      (a, b) =>
+        (b.usageScore || 0) - (a.usageScore || 0) ||
+        (Date.parse(usageOf(b).lastUsedAt || "") || 0) - (Date.parse(usageOf(a).lastUsedAt || "") || 0),
+    )
+    .slice(0, 10);
+  const exposedOnly = memories
+    .filter((m) => {
+      const x = usageOf(m);
+      return x.exposedCount > 0 && x.retrievedCount === 0;
+    })
+    .sort((a, b) => usageOf(b).exposedCount - usageOf(a).exposedCount)
+    .slice(0, 10);
+  const hiddenUsed = memories
+    .filter((m) => {
+      const x = usageOf(m);
+      return x.exposedCount === 0 && x.retrievedCount > 0;
+    })
+    .sort((a, b) => usageOf(b).retrievedCount - usageOf(a).retrievedCount)
+    .slice(0, 10);
+
+  const listHtml = (rows, renderMeta) =>
+    rows.length
+      ? `<div class="usage-list">${rows
+          .map(
+            (m) => `
+          <button type="button" class="usage-row" data-usage-edit="${esc(m.id)}">
+            <span class="usage-row-title">${esc(m.title)}</span>
+            <span class="usage-row-meta">${esc(renderMeta(usageOf(m), m))}</span>
+          </button>`,
+          )
+          .join("")}</div>`
+      : `<p class="hint">暂无</p>`;
+
+  const searchHtml = searches.length
+    ? `<div class="usage-list">${searches
+        .map(
+          (s) => `
+        <div class="usage-row static ${s.hitCount === 0 ? "zero" : ""}">
+          <span class="usage-row-title">${esc(s.query)}</span>
+          <span class="usage-row-meta">${s.hitCount === 0 ? "零命中" : `命中 ${s.hitCount} 条`} · ${esc(relTime(s.createdAt))}${s.sessionId ? ` · ${esc(s.sessionId)}` : ""}</span>
+        </div>`,
+        )
+        .join("")}</div>`
+    : `<p class="hint">还没有 SearchMemory 调用记录。</p>`;
+
+  $("#tab-usage").innerHTML = `
+    <p class="hint">口径：<strong>暴露</strong> = 标题出现在本次请求的 <code>&lt;memory_overview&gt;</code>；<strong>读取</strong> = <code>GetMemory</code> / <code>SearchMemory</code> 实际返回正文（搜索命中是其中 <code>SearchMemory</code> 的部分）。暴露只是看到标题，不算使用；排序热度 = 读取 × 3 + 搜索命中 × 2。</p>
+    <div class="usage-funnel">
+      <div class="usage-step"><span>携带概览的请求（暴露条次）</span><strong>${u.exposedTotal ?? 0}</strong><em>${u.exposedSessions ?? 0} 个会话</em></div>
+      <div class="usage-step"><span>实际读取正文（条次）</span><strong>${u.retrievedTotal ?? 0}</strong><em>${u.retrievedSessions ?? 0} 个会话 · ${u.usedMemories ?? 0} 条记忆</em></div>
+      <div class="usage-step"><span>其中 SearchMemory 命中</span><strong>${u.searchHitTotal ?? 0}</strong><em>共搜索 ${u.searchesTotal ?? 0} 次 · 零命中 ${u.searchesZeroHit ?? 0} 次</em></div>
+    </div>
+    <div class="usage-kpi">
+      <span><strong>${u.exposedOnly ?? 0}</strong> 只看未取</span>
+      <span><strong>${u.neverExposed ?? 0}</strong> 从未暴露</span>
+      <span><strong>${u.searchedOnly ?? 0}</strong> 仅搜索命中</span>
+      <span><strong>${u.neverUsed ?? 0}</strong> 从未读取</span>
+    </div>
+    <h3 class="usage-heading">使用最多</h3>
+    ${listHtml(topUsed, (x, m) => `读取 ${x.retrievedCount} · 搜索命中 ${x.searchHitCount} · 暴露 ${x.exposedCount} · 热度 ${m.usageScore ?? 0}${x.lastUsedAt ? ` · ${relTime(x.lastUsedAt)}` : ""}`)}
+    <h3 class="usage-heading">只看未取（暴露过但从未读取）</h3>
+    ${listHtml(exposedOnly, (x) => `暴露 ${x.exposedCount} 次 · 最近暴露 ${relTime(x.exposedLastAt)}`)}
+    <h3 class="usage-heading">仅搜索命中（未进入概览）</h3>
+    ${listHtml(hiddenUsed, (x) => `读取 ${x.retrievedCount} · 搜索命中 ${x.searchHitCount}${x.lastUsedAt ? ` · ${relTime(x.lastUsedAt)}` : ""}`)}
+    <h3 class="usage-heading">最近搜索 <span class="muted small">（最近 ${searches.length} 条）</span></h3>
+    ${searchHtml}`;
+}
+
 function renderSide() {
   const d = state.data;
   $("#overviewText").textContent = d.stats.overview.text;
+  renderUsageTab();
 
   const runtimeEntries = Object.entries(d.runtime || {});
   const runtimeHtml = runtimeEntries.length
@@ -763,8 +897,12 @@ function openEditor(id) {
   $("#fKeywords").value = m ? m.keywords.join(", ") : "";
   $("#fPinned").checked = !!m?.pinned;
   $("#fContent").value = m?.content || "";
+  const mu = usageOf(m);
+  const usageText = m
+    ? ` · 暴露 ${mu.exposedCount} · 读取 ${mu.retrievedCount} · 搜索命中 ${mu.searchHitCount} · ${mu.lastUsedAt ? `最近使用 ${fmtAbs(mu.lastUsedAt)}` : "尚未被读取"}`
+    : "";
   $("#fMeta").textContent = m
-    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)} · 保存时按所选 scope 立即移动到 global 或对应项目`
+    ? `id: ${m.id} · scopeKey: ${m.scopeKey || "—"} · 创建 ${fmtAbs(m.createdAt)} · 更新 ${fmtAbs(m.updatedAt)}${usageText} · 保存时按所选 scope 立即移动到 global 或对应项目`
     : `默认写入当前项目（${state.data?.projectDir || "—"}）；可在 Scope 里直接选择 global 或其他 project。`;
   $("#deleteBtn").classList.toggle("hidden", !m);
   $("#drawer").classList.remove("hidden");
@@ -1003,6 +1141,10 @@ function bindEvents() {
     state.filters.pin = event.target.value;
     renderMemories();
   });
+  $("#usageFilter").addEventListener("change", (event) => {
+    state.filters.usage = event.target.value;
+    renderMemories();
+  });
   $("#sortSelect").addEventListener("change", (event) => {
     state.filters.sort = event.target.value;
     renderMemories();
@@ -1015,6 +1157,11 @@ function bindEvents() {
       b.classList.toggle("active", b === btn);
     }
     renderMemories();
+  });
+
+  $("#tab-usage").addEventListener("click", (event) => {
+    const row = event.target.closest("[data-usage-edit]");
+    if (row) openEditor(row.dataset.usageEdit);
   });
 
   $("#memoryList").addEventListener("click", (event) => {

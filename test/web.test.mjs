@@ -262,6 +262,72 @@ describe("management web API", () => {
     assert.equal(state.health.mcp.state, "stale");
   });
 
+  it("exposes per-memory usage stats and recent searches in the state snapshot", async () => {
+    const used = store.createMemory({
+      title: "常用回复规范",
+      content: "回答保持简洁。",
+      keywords: "回复",
+      scope: "global",
+    });
+    const untouched = store.createMemory({
+      title: "未被使用的笔记",
+      content: "躺在库里。",
+      keywords: "笔记",
+      scope: "global",
+    });
+    store.recordActiveSession("ses_web", store.projectKey);
+    store.recordMemoryUsage([used.id, untouched.id], { kind: "exposed", sessionId: "ses_web" });
+    store.recordMemoryUsage([used.id], { kind: "retrieved", tool: "SearchMemory", sessionId: "ses_web" });
+    store.recordMemorySearch({ query: "回复规范", memoryIds: [used.id], sessionId: "ses_web" });
+    store.recordMemorySearch({ query: "零命中查询", memoryIds: [], sessionId: "ses_web" });
+
+    const state = await (await fetch(`${web.base}/api/state`)).json();
+    const usedMemory = state.memories.find((m) => m.id === used.id);
+    const untouchedMemory = state.memories.find((m) => m.id === untouched.id);
+    assert.equal(usedMemory.usage.exposedCount, 1);
+    assert.equal(usedMemory.usage.retrievedCount, 1);
+    assert.equal(usedMemory.usage.searchHitCount, 1);
+    assert.equal(usedMemory.usageScore, 5);
+    assert.ok(usedMemory.usage.lastUsedAt);
+    assert.equal(untouchedMemory.usage.exposedCount, 1);
+    assert.equal(untouchedMemory.usage.retrievedCount, 0);
+    assert.equal(untouchedMemory.usageScore, 0);
+
+    assert.deepEqual(
+      {
+        total: state.usage.summary.total,
+        exposedTotal: state.usage.summary.exposedTotal,
+        retrievedTotal: state.usage.summary.retrievedTotal,
+        searchHitTotal: state.usage.summary.searchHitTotal,
+        usedMemories: state.usage.summary.usedMemories,
+        exposedOnly: state.usage.summary.exposedOnly,
+        neverUsed: state.usage.summary.neverUsed,
+        neverExposed: state.usage.summary.neverExposed,
+        searchesTotal: state.usage.summary.searchesTotal,
+        searchesZeroHit: state.usage.summary.searchesZeroHit,
+        exposedSessions: state.usage.summary.exposedSessions,
+        retrievedSessions: state.usage.summary.retrievedSessions,
+      },
+      {
+        total: 2,
+        exposedTotal: 2,
+        retrievedTotal: 1,
+        searchHitTotal: 1,
+        usedMemories: 1,
+        exposedOnly: 1,
+        neverUsed: 1,
+        neverExposed: 0,
+        searchesTotal: 2,
+        searchesZeroHit: 1,
+        exposedSessions: 1,
+        retrievedSessions: 1,
+      },
+    );
+    assert.equal(state.usage.recentSearches.length, 2);
+    assert.equal(state.usage.recentSearches[0].query, "零命中查询");
+    assert.equal(state.usage.recentSearches[0].hitCount, 0);
+  });
+
   it("switches project scope with the project query parameter", async () => {
     const otherDir = tempDir("ocmem-web-proj2-");
     const otherId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

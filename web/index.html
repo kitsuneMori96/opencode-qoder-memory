@@ -77,8 +77,18 @@
               <option value="pinned">已置顶</option>
               <option value="unpinned">未置顶</option>
             </select>
+            <select id="usageFilter" aria-label="使用情况">
+              <option value="all">全部使用状态</option>
+              <option value="retrieved">已读取正文</option>
+              <option value="exposed_only">只看未取</option>
+              <option value="hidden_used">仅搜索命中</option>
+              <option value="unused">从未读取</option>
+            </select>
             <select id="sortSelect" aria-label="排序">
+              <option value="usage">按使用热度</option>
               <option value="updated">最近更新</option>
+              <option value="lastUsed">最近使用</option>
+              <option value="retrieved">按读取次数</option>
               <option value="title">按标题</option>
               <option value="size">按正文长度</option>
             </select>
@@ -89,6 +99,7 @@
         <aside class="panel side-panel">
           <div class="tabs" id="sideTabs">
             <button type="button" data-tab="overview" class="active">注入概览</button>
+            <button type="button" data-tab="usage">记忆使用</button>
             <button type="button" data-tab="runtime">运行状态</button>
             <button type="button" data-tab="projects">项目</button>
             <button type="button" data-tab="debug">调试日志</button>
@@ -97,6 +108,7 @@
             <p class="hint">下面是将被注入到系统提示词里的原始 <code>&lt;memory_overview&gt;</code> 内容（不含固定提示词与工具 schema）。</p>
             <pre id="overviewText" class="code-block"></pre>
           </div>
+          <div id="tab-usage" class="tab-pane hidden"></div>
           <div id="tab-runtime" class="tab-pane hidden"></div>
           <div id="tab-projects" class="tab-pane hidden"></div>
           <div id="tab-debug" class="tab-pane hidden"></div>

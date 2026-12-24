@@ -87,10 +87,62 @@ CREATE TABLE IF NOT EXISTS runtime_status (
   data TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_usage (
+  memory_id TEXT PRIMARY KEY,
+  exposed_count INTEGER NOT NULL DEFAULT 0,
+  exposed_last_at TEXT,
+  retrieved_count INTEGER NOT NULL DEFAULT 0,
+  retrieved_last_at TEXT,
+  search_hit_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_usage_sessions (
+  memory_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  last_at TEXT NOT NULL,
+  PRIMARY KEY (memory_id, kind, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_usage_sessions_kind
+  ON memory_usage_sessions(kind, session_id);
+
+CREATE TABLE IF NOT EXISTS active_sessions (
+  session_id TEXT PRIMARY KEY,
+  project_key TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_active_sessions_project
+  ON active_sessions(project_key, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS memory_search_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  query TEXT NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  memory_ids TEXT NOT NULL DEFAULT '',
+  project_key TEXT NOT NULL DEFAULT '',
+  session_id TEXT,
+  created_at TEXT NOT NULL
+);
 `;
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+// Usage score used for ranking: retrieving a memory body is a stronger signal
+// than a search hit. Exposure alone (title in the overview) is deliberately
+// excluded so the overview ordering does not reinforce itself.
+const USAGE_SCORE_SQL = (alias = "u") =>
+  `(COALESCE(${alias}.retrieved_count, 0) * 3 + COALESCE(${alias}.search_hit_count, 0) * 2)`;
+
+export function memoryUsageScore(usage) {
+  const retrieved = Number(usage?.retrievedCount ?? 0);
+  const searchHits = Number(usage?.searchHitCount ?? 0);
+  return (Number.isFinite(retrieved) ? retrieved : 0) * 3 + (Number.isFinite(searchHits) ? searchHits : 0) * 2;
 }
 
 function newId(prefix) {
@@ -808,8 +860,12 @@ export class MemoryStore {
     if (!match) return { query, memories: [] };
     const candidates = this.db
       .prepare(
-        `SELECT m.*, bm25(memories_fts) AS score
-         FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
+        `SELECT m.*, bm25(memories_fts) AS score,
+                COALESCE(u.retrieved_count, 0) AS usage_retrieved,
+                COALESCE(u.search_hit_count, 0) AS usage_search
+         FROM memories_fts
+         JOIN memories m ON m.rowid = memories_fts.rowid
+         LEFT JOIN memory_usage u ON u.memory_id = m.id
          WHERE memories_fts MATCH ? AND (${this._scopeClause("m")})
          ORDER BY score LIMIT ?`,
       )
@@ -824,7 +880,14 @@ export class MemoryStore {
         if (titleTokens.has(token)) titleHits += 1;
         else if (keywordTokens.has(token)) keywordHits += 1;
       }
-      return { row, titleHits, keywordHits };
+      const usage = memoryUsageScore({
+        retrievedCount: row.usage_retrieved,
+        searchHitCount: row.usage_search,
+      });
+      // Usage is a bounded tie-breaker: relevance to the query still dominates,
+      // but among comparable hits the memories that proved useful rank higher.
+      const relevance = titleHits * 10 + keywordHits * 4;
+      return { row, titleHits, keywordHits, usage, relevance };
     });
     const fieldHits = scored.filter((r) => r.titleHits > 0 || r.keywordHits > 0);
     let ranked;
@@ -833,12 +896,20 @@ export class MemoryStore {
       // are only used when no title or keyword matches.
       ranked = fieldHits.sort(
         (a, b) =>
-          b.titleHits - a.titleHits ||
-          b.keywordHits - a.keywordHits ||
+          b.relevance + Math.min(b.usage * 0.5, 6) - (a.relevance + Math.min(a.usage * 0.5, 6)) ||
           a.row.score - b.row.score,
       );
     } else {
-      ranked = scored.sort((a, b) => a.row.score - b.row.score);
+      // bm25 scores are negative; normalize against the best hit so usage can
+      // lift a frequently used memory without drowning out a much better match.
+      const bestScore = scored.reduce((min, r) => Math.min(min, r.row.score), 0);
+      const bm25Norm = (score) => (bestScore < 0 ? Math.max(0, 1 - score / bestScore) : 1);
+      ranked = scored.sort(
+        (a, b) =>
+          bm25Norm(b.row.score) * 2 + Math.min(b.usage, 20) * 0.25 -
+            (bm25Norm(a.row.score) * 2 + Math.min(a.usage, 20) * 0.25) ||
+          a.row.score - b.row.score,
+      );
     }
     // bm25 scores are negative; drop weak tail hits far from the best match
     // so unrelated long bodies are not dumped into the context.
@@ -874,11 +945,17 @@ export class MemoryStore {
     const countMap = Object.fromEntries(counts.map((r) => [r.scope, Number(r.c)]));
     const globalCount = countMap.global ?? 0;
     const projectCount = countMap.project ?? 0;
+    // Pinned memories always lead; unpinned titles are ordered by proven usage
+    // first so frequently retrieved memories stay inside the overview budget,
+    // then by recency and title.
     const allRows = (scope, scopeKey) =>
       this.db
         .prepare(
-          `SELECT id, scope, title, source, pinned, updated_at FROM memories
-           WHERE scope = ? AND scope_key = ? ORDER BY pinned DESC, updated_at DESC, title`,
+          `SELECT m.id, m.scope, m.title, m.source, m.pinned, m.updated_at
+           FROM memories m
+           LEFT JOIN memory_usage u ON u.memory_id = m.id
+           WHERE m.scope = ? AND m.scope_key = ?
+           ORDER BY m.pinned DESC, ${USAGE_SCORE_SQL("u")} DESC, m.updated_at DESC, m.title`,
         )
         .all(scope, scopeKey)
         .map((r) => ({
@@ -986,6 +1063,214 @@ export class MemoryStore {
       out[row.component] = { component: row.component, ...data, updatedAt: row.updated_at };
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Memory usage telemetry (model exposure / retrieval / search analytics)
+  // ---------------------------------------------------------------------------
+
+  recordActiveSession(sessionId, projectKey = this.projectKey) {
+    const sid = String(sessionId ?? "").trim();
+    if (!sid) return false;
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO active_sessions (session_id, project_key, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET project_key = excluded.project_key, last_seen_at = excluded.last_seen_at`,
+      )
+      .run(sid, String(projectKey ?? ""), now);
+    return true;
+  }
+
+  getRecentActiveSession(projectKey = this.projectKey, maxAgeMs = 6 * 3600 * 1000) {
+    const cutoff = Date.now() - maxAgeMs;
+    const rows = this.db
+      .prepare(
+        `SELECT session_id, project_key, last_seen_at FROM active_sessions
+         WHERE last_seen_at >= ? ORDER BY last_seen_at DESC LIMIT 20`,
+      )
+      .all(new Date(cutoff).toISOString());
+    if (rows.length === 0) return null;
+    const sameProject = rows.find((row) => row.project_key === String(projectKey ?? ""));
+    return (sameProject || rows[0]).session_id;
+  }
+
+  recordMemoryUsage(memoryIds = [], options = {}) {
+    const kind = options.kind === "exposed" ? "exposed" : "retrieved";
+    const rawIds = Array.isArray(memoryIds) ? memoryIds : [memoryIds];
+    const ids = [...new Set(rawIds.map((id) => String(id ?? "").trim()).filter(Boolean))];
+    if (ids.length === 0) return { updated: 0 };
+    const at = options.at || nowIso();
+    const sessionId = options.sessionId ? String(options.sessionId).trim() : "";
+    const tool = options.tool ? String(options.tool) : null;
+    const countRaw = Number(options.count ?? 1);
+    const count = Number.isFinite(countRaw) && countRaw > 0 ? Math.floor(countRaw) : 1;
+    const existsStmt = this.db.prepare("SELECT 1 AS ok FROM memories WHERE id = ?");
+    const exposedStmt = this.db.prepare(
+      `INSERT INTO memory_usage (memory_id, exposed_count, exposed_last_at, retrieved_count, retrieved_last_at, search_hit_count, last_used_at, updated_at)
+       VALUES (?, ?, ?, 0, NULL, 0, NULL, ?)
+       ON CONFLICT(memory_id) DO UPDATE SET
+         exposed_count = memory_usage.exposed_count + excluded.exposed_count,
+         exposed_last_at = excluded.exposed_last_at,
+         updated_at = excluded.updated_at`,
+    );
+    const retrievedStmt = this.db.prepare(
+      `INSERT INTO memory_usage (memory_id, exposed_count, exposed_last_at, retrieved_count, retrieved_last_at, search_hit_count, last_used_at, updated_at)
+       VALUES (?, 0, NULL, ?, ?, ?, ?, ?)
+       ON CONFLICT(memory_id) DO UPDATE SET
+         retrieved_count = memory_usage.retrieved_count + excluded.retrieved_count,
+         retrieved_last_at = excluded.retrieved_last_at,
+         search_hit_count = memory_usage.search_hit_count + excluded.search_hit_count,
+         last_used_at = excluded.last_used_at,
+         updated_at = excluded.updated_at`,
+    );
+    const sessionStmt = this.db.prepare(
+      `INSERT INTO memory_usage_sessions (memory_id, kind, session_id, count, last_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(memory_id, kind, session_id) DO UPDATE SET
+         count = memory_usage_sessions.count + excluded.count,
+         last_at = excluded.last_at`,
+    );
+    const searchHits = tool === "SearchMemory" ? count : 0;
+    let updated = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of ids) {
+        if (!existsStmt.get(id)) continue;
+        if (kind === "exposed") {
+          exposedStmt.run(id, count, at, at);
+        } else {
+          retrievedStmt.run(id, count, at, searchHits, at, at);
+        }
+        if (sessionId) sessionStmt.run(id, kind, sessionId, count, at);
+        updated += 1;
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+    return { updated };
+  }
+
+  recordMemorySearch(input = {}) {
+    const query = oneLine(String(input.query ?? "")).slice(0, 500);
+    if (!query) return false;
+    const ids = Array.isArray(input.memoryIds) ? input.memoryIds.map(String).filter(Boolean) : [];
+    this.db
+      .prepare(
+        `INSERT INTO memory_search_log (query, hit_count, memory_ids, project_key, session_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        query,
+        ids.length,
+        JSON.stringify(ids),
+        String(input.projectKey ?? this.projectKey ?? ""),
+        input.sessionId ? String(input.sessionId) : null,
+        input.at || nowIso(),
+      );
+    return true;
+  }
+
+  listRecentSearches(limit = 12) {
+    const n = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(100, Math.floor(Number(limit)))) : 12;
+    return this.db
+      .prepare(
+        `SELECT id, query, hit_count, memory_ids, project_key, session_id, created_at
+         FROM memory_search_log ORDER BY id DESC LIMIT ?`,
+      )
+      .all(n)
+      .map((row) => ({
+        id: row.id,
+        query: row.query,
+        hitCount: Number(row.hit_count || 0),
+        memoryIds: (() => {
+          try {
+            const parsed = JSON.parse(row.memory_ids || "[]");
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        })(),
+        projectKey: row.project_key || "",
+        sessionId: row.session_id || null,
+        createdAt: row.created_at,
+      }));
+  }
+
+  getMemoryUsage() {
+    const map = new Map();
+    const ensure = (id) => {
+      let entry = map.get(id);
+      if (!entry) {
+        entry = {
+          exposedCount: 0,
+          exposedLastAt: null,
+          retrievedCount: 0,
+          retrievedLastAt: null,
+          searchHitCount: 0,
+          lastUsedAt: null,
+          exposedSessions: 0,
+          retrievedSessions: 0,
+          updatedAt: null,
+        };
+        map.set(id, entry);
+      }
+      return entry;
+    };
+    for (const row of this.db.prepare("SELECT * FROM memory_usage").all()) {
+      const entry = ensure(row.memory_id);
+      entry.exposedCount = Number(row.exposed_count || 0);
+      entry.exposedLastAt = row.exposed_last_at || null;
+      entry.retrievedCount = Number(row.retrieved_count || 0);
+      entry.retrievedLastAt = row.retrieved_last_at || null;
+      entry.searchHitCount = Number(row.search_hit_count || 0);
+      entry.lastUsedAt = row.last_used_at || null;
+      entry.updatedAt = row.updated_at || null;
+    }
+    const sessions = this.db
+      .prepare("SELECT memory_id, kind, COUNT(*) AS n FROM memory_usage_sessions GROUP BY memory_id, kind")
+      .all();
+    for (const row of sessions) {
+      const entry = ensure(row.memory_id);
+      if (row.kind === "exposed") entry.exposedSessions = Number(row.n || 0);
+      else if (row.kind === "retrieved") entry.retrievedSessions = Number(row.n || 0);
+    }
+    return map;
+  }
+
+  getUsageCounters() {
+    const sessions = {};
+    try {
+      const rows = this.db
+        .prepare("SELECT kind, COUNT(DISTINCT session_id) AS n FROM memory_usage_sessions GROUP BY kind")
+        .all();
+      for (const row of rows) sessions[String(row.kind)] = Number(row.n || 0);
+    } catch {
+      // counters are best-effort
+    }
+    let search = { total: 0, zeroHit: 0 };
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN hit_count = 0 THEN 1 ELSE 0 END), 0) AS zero_hit
+           FROM memory_search_log`,
+        )
+        .get();
+      search = { total: Number(row?.total || 0), zeroHit: Number(row?.zero_hit || 0) };
+    } catch {
+      // ignore
+    }
+    return {
+      sessions: { exposed: sessions.exposed ?? 0, retrieved: sessions.retrieved ?? 0 },
+      searches: search,
+    };
   }
 
   stats() {

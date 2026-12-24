@@ -10,7 +10,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
 
 import { renderOverview, SERVER_VERSION } from "./contract.mjs";
-import { MemoryError, MemoryStore, normalizeProjectKey, readProjectMapping } from "./store.mjs";
+import {
+  MemoryError,
+  MemoryStore,
+  memoryUsageScore,
+  normalizeProjectKey,
+  readProjectMapping,
+} from "./store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, "..", "web");
@@ -525,10 +531,89 @@ function createProjectStorePool(defaultStore) {
   };
 }
 
+function emptyUsage() {
+  return {
+    exposedCount: 0,
+    exposedLastAt: null,
+    retrievedCount: 0,
+    retrievedLastAt: null,
+    searchHitCount: 0,
+    lastUsedAt: null,
+    exposedSessions: 0,
+    retrievedSessions: 0,
+    updatedAt: null,
+  };
+}
+
+function buildUsageState(store, memories) {
+  let usageMap = new Map();
+  try {
+    usageMap = store.getMemoryUsage?.() ?? new Map();
+  } catch {
+    usageMap = new Map();
+  }
+  const attached = memories.map((m) => {
+    const found = usageMap.get(m.id);
+    const usage = found ? { ...emptyUsage(), ...found } : emptyUsage();
+    return { ...m, usage, usageScore: memoryUsageScore(usage) };
+  });
+  let exposedTotal = 0;
+  let retrievedTotal = 0;
+  let searchHitTotal = 0;
+  let used = 0;
+  let exposedOnly = 0;
+  let neverExposed = 0;
+  let searchedOnly = 0;
+  for (const m of attached) {
+    const u = m.usage;
+    exposedTotal += u.exposedCount;
+    retrievedTotal += u.retrievedCount;
+    searchHitTotal += u.searchHitCount;
+    if (u.retrievedCount > 0) used += 1;
+    if (u.exposedCount > 0 && u.retrievedCount === 0) exposedOnly += 1;
+    if (u.exposedCount === 0) neverExposed += 1;
+    if (u.exposedCount === 0 && u.searchHitCount > 0) searchedOnly += 1;
+  }
+  let counters = { sessions: { exposed: 0, retrieved: 0 }, searches: { total: 0, zeroHit: 0 } };
+  let recentSearches = [];
+  try {
+    counters = store.getUsageCounters?.() ?? counters;
+  } catch {
+    // counters are cosmetic
+  }
+  try {
+    recentSearches = store.listRecentSearches?.(20) ?? [];
+  } catch {
+    recentSearches = [];
+  }
+  return {
+    memories: attached,
+    usage: {
+      summary: {
+        total: attached.length,
+        exposedTotal,
+        retrievedTotal,
+        searchHitTotal,
+        usedMemories: used,
+        exposedOnly,
+        neverUsed: attached.length - used,
+        neverExposed,
+        searchedOnly,
+        exposedSessions: counters.sessions.exposed,
+        retrievedSessions: counters.sessions.retrieved,
+        searchesTotal: counters.searches.total,
+        searchesZeroHit: counters.searches.zeroHit,
+      },
+      recentSearches,
+    },
+  };
+}
+
 export function buildState(store, options = {}) {
   const now = Date.now();
   const overview = store.getOverview();
-  const memories = store.listMemories();
+  const usageState = buildUsageState(store, store.listMemories());
+  const memories = usageState.memories;
   const runtime = store.listRuntimeStatus();
   const stats = buildStats(store, overview, memories, now);
   const overviewVersion = stats.overview.version;
@@ -550,6 +635,7 @@ export function buildState(store, options = {}) {
     overviewVersion,
     stats,
     memories,
+    usage: usageState.usage,
     projects: listProjects(store, store.projectKey, defaultStore),
     runtime,
     health: { plugin, mcp, overview: overviewHealth },

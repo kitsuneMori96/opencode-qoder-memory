@@ -185,7 +185,13 @@ export default {
           const oldest = sessions.keys().next().value;
           if (oldest !== undefined) sessions.delete(oldest);
         }
-        st = { systemText: null, overviewText: null, overviewVersion: null, turnKey: null };
+        st = {
+          systemText: null,
+          overviewText: null,
+          overviewVersion: null,
+          overviewIds: [],
+          turnKey: null,
+        };
         sessions.set(sessionID, st);
         runtime.sessionStarted();
       }
@@ -202,6 +208,16 @@ export default {
             const sessionID = event.sessionID;
             if (!sessionID) return;
             runtime.touch();
+            const usageEnabled = envFlag("OPENCODE_MEMORY_USAGE", true);
+            if (usageEnabled) {
+              // Track which session is currently active so MCP memory calls
+              // (which do not carry a session id) can be attributed to it.
+              try {
+                store.recordActiveSession?.(sessionID);
+              } catch {
+                // Usage telemetry must never break injection.
+              }
+            }
             const messages = Array.isArray(event.messages) ? event.messages : [];
             const st = getSessionState(sessionID);
             const { message: lastUser, index: lastUserIndex } = findLastUserMessage(messages);
@@ -215,10 +231,12 @@ export default {
 
             const overviewVersion = store.getOverviewVersion();
             if (st.systemText == null || (isNewUserTurn && st.overviewVersion !== overviewVersion)) {
-              const overviewText = renderOverview(store, store.getOverview());
+              const overview = store.getOverview();
+              const overviewText = renderOverview(store, overview);
               st.overviewText = overviewText;
               st.systemText = buildOverviewBlock(overviewText);
               st.overviewVersion = overviewVersion;
+              st.overviewIds = [...overview.global, ...overview.project].map((m) => m.id).filter(Boolean);
             }
 
             const system = Array.isArray(event.system) ? event.system : null;
@@ -236,6 +254,18 @@ export default {
               // Count every request whose system prompt carries the overview,
               // including cached/reused blocks on tool-loop steps and turns.
               runtime.injected(st.overviewVersion ?? overviewVersion);
+              if (usageEnabled) {
+                // Record one exposure per memory id whose title is in this
+                // request's overview. Exposure is not retrieval.
+                try {
+                  store.recordMemoryUsage?.(st.overviewIds ?? [], {
+                    kind: "exposed",
+                    sessionId: sessionID,
+                  });
+                } catch {
+                  // Usage telemetry must never break injection.
+                }
+              }
             }
           } catch (err) {
             runtime.error(err);
@@ -256,6 +286,7 @@ export default {
             st.systemText = null;
             st.overviewText = null;
             st.overviewVersion = null;
+            st.overviewIds = [];
             st.turnKey = null;
           }
         });
