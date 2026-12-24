@@ -219,7 +219,6 @@ export default {
               st.overviewText = overviewText;
               st.systemText = buildOverviewBlock(overviewText);
               st.overviewVersion = overviewVersion;
-              runtime.injected(overviewVersion);
             }
 
             const system = Array.isArray(event.system) ? event.system : null;
@@ -234,6 +233,9 @@ export default {
                   metadata: { opencodeMemory: "system" },
                 });
               }
+              // Count every request whose system prompt carries the overview,
+              // including cached/reused blocks on tool-loop steps and turns.
+              runtime.injected(st.overviewVersion ?? overviewVersion);
             }
           } catch (err) {
             runtime.error(err);

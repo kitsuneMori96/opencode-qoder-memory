@@ -211,18 +211,45 @@ describe("OpenCode plugin: context injection", () => {
     const cleanup = await plugin.setup(ctx);
     try {
       const onContext = hooks.get("context");
-      const event = {
-        sessionID: "ses_runtime",
-        messages: [{ id: "u1", role: "user", content: [{ type: "text", text: "以后回答请用中文" }] }],
-        system: [],
-      };
+      const user = { id: "u1", role: "user", content: [{ type: "text", text: "以后回答请用中文" }] };
+      const event = { sessionID: "ses_runtime", messages: [user], system: [] };
       await onContext(event);
       assert.equal(event.system.length, 1);
+
+      // Count each model request that carries the overview, not only overview rebuilds.
+      const step = { sessionID: "ses_runtime", messages: [user], system: [] };
+      await onContext(step);
+      assert.equal(step.system.length, 1);
+
+      // Reused system array that already has the block still counts as a carried injection,
+      // but must not be duplicated.
+      const reused = { sessionID: "ses_runtime", messages: [user], system: [...step.system] };
+      await onContext(reused);
+      assert.equal(reused.system.length, 1);
+
+      // New turn with unchanged overview version still carries a cached overview.
+      const turn2 = {
+        sessionID: "ses_runtime",
+        messages: [user, { id: "a1", role: "assistant", content: [{ type: "text", text: "好的" }] }],
+        system: [],
+      };
+      await onContext(turn2);
+      assert.equal(turn2.system.length, 1);
+
+      // No system array means nothing was actually injected and must not be counted.
+      await onContext({ sessionID: "ses_runtime", messages: [user] });
+
+      // New session counts separately.
+      const other = { sessionID: "ses_runtime_2", messages: [user], system: [] };
+      await onContext(other);
+      assert.equal(other.system.length, 1);
+
       const before = new MemoryStore({ home, projectDir, env: process.env });
       const during = before.getRuntime("plugin");
       assert.ok(during);
-      assert.equal(during.injections, 1);
-      assert.equal(during.sessions, 1);
+      assert.equal(during.injections, 5);
+      assert.equal(during.sessions, 2);
+      assert.equal(during.hooks, 6);
       assert.ok(during.lastHookAt);
       assert.ok(during.lastInjectAt);
       assert.equal(during.errors, 0);
@@ -238,7 +265,7 @@ describe("OpenCode plugin: context injection", () => {
       assert.equal(runtime.projectDir, projectDir);
       assert.equal(runtime.projectKey, after.projectKey);
       assert.ok(runtime.startedAt);
-      assert.equal(runtime.injections, 1);
+      assert.equal(runtime.injections, 5);
     } finally {
       after.close();
     }
