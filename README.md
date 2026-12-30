@@ -77,7 +77,7 @@ test/              node:test 测试（store / MCP stdio / plugin / web）
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + 一行 Code Mode 精确调用示例（`tools.memory.search_memory` 等，避免模型写成 `memory.search_memory`）+ `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按使用热度（读取 × 3 + 搜索命中 × 2，不含暴露；同分按更新时间）排序后填满预算，展示不下的由 `search_memory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + 一行 Code Mode 精确调用示例（`tools.memory.search_memory` 等）+ `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按使用热度（读取 × 3 + 搜索命中 × 2，不含暴露；同分按更新时间）排序后填满预算，展示不下的由 `search_memory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
 - **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `get_memory`（精确标题）或 `search_memory`（主题检索）时进入上下文。
 - **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
