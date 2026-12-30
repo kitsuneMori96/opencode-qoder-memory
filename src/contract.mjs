@@ -5,7 +5,7 @@ export const SERVER_VERSION = "0.3.0";
 
 export function buildToolDefs() {
   const getMemory = {
-    name: "GetMemory",
+    name: "get_memory",
     description: "Read by exact title.",
     inputSchema: {
       type: "object",
@@ -15,7 +15,7 @@ export function buildToolDefs() {
   };
 
   const searchMemory = {
-    name: "SearchMemory",
+    name: "search_memory",
     description: "Search by topic before tasks with prior context.",
     inputSchema: {
       type: "object",
@@ -25,7 +25,7 @@ export function buildToolDefs() {
   };
 
   const saveMemory = {
-    name: "SaveMemory",
+    name: "save_memory",
     description: "Create (title+content), or update by id. pinned=always shown; scope default project, source default auto. No secrets/logs.",
     inputSchema: {
       type: "object",
@@ -42,7 +42,7 @@ export function buildToolDefs() {
   };
 
   const deleteMemory = {
-    name: "DeleteMemory",
+    name: "delete_memory",
     description: "Delete by id.",
     inputSchema: {
       type: "object",
@@ -59,7 +59,10 @@ export function buildInstructions() {
 }
 
 export function renderOverview(store, overview) {
-  const lines = ["Memory overview"];
+  const lines = [
+    "Memory overview",
+    'Call via Code Mode: await tools.memory.search_memory({ query: "..." }) | await tools.memory.get_memory({ titles: ["..."] }) | await tools.memory.save_memory({ ... }) | await tools.memory.delete_memory({ id })',
+  ];
   const renderScope = (label, items, total) => {
     lines.push(`${label} (${items.length}${items.length < total ? `/${total}` : ""}):`);
     if (items.length === 0) {
@@ -96,7 +99,7 @@ export function renderMemoryDetail(m, index = null) {
 
 export function renderGetResult(result, queryTitles = []) {
   if (result.memories.length === 0) {
-    return `<error>No memory found for titles: ${queryTitles.map((t) => `"${t}"`).join(", ")}. A miss does not prove absence; use SearchMemory if unsure of the exact title.</error>`;
+    return `<error>No memory found for titles: ${queryTitles.map((t) => `"${t}"`).join(", ")}. A miss does not prove absence; use search_memory if unsure of the exact title.</error>`;
   }
   const lines = [`Memories (${result.memories.length}):`];
   result.memories.forEach((m, i) => {
@@ -110,7 +113,7 @@ export function renderGetResult(result, queryTitles = []) {
 
 export function renderSearchResult(result) {
   if (result.memories.length === 0) {
-    return `No matching memories for "${result.query}". An empty result does not prove absence; try another phrasing or GetMemory with exact titles.`;
+    return `No matching memories for "${result.query}". An empty result does not prove absence; try another phrasing or get_memory with exact titles.`;
   }
   const lines = [`Found ${result.memories.length} memories for "${result.query}":`];
   result.memories.forEach((m, i) => {

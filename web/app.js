@@ -344,7 +344,7 @@ function renderHealth() {
         <span class="badge ${healthClass(o.state)}">${o.state === "ok" ? "概览完整" : "需要关注"}</span>
       </div>
       <dl class="kv">${overviewKv}</dl>
-      ${o.truncated ? `<p class="health-hint">有 ${o.hidden} 条记忆因字符预算或条数上限未进入概览，模型仍可通过 SearchMemory 检索。</p>` : ""}
+      ${o.truncated ? `<p class="health-hint">有 ${o.hidden} 条记忆因字符预算或条数上限未进入概览，模型仍可通过 search_memory 检索。</p>` : ""}
       ${ov.tidy ? `<p class="health-hint">整理阈值：隐藏 ≥ ${ov.tidyHidden} 或 pinned &gt; ${ov.tidyPinned}；已触发 memory-curator 提示。</p>` : ""}
     </article>`;
 
@@ -562,14 +562,14 @@ function renderUsageTab() {
         </div>`,
         )
         .join("")}</div>`
-    : `<p class="hint">还没有 SearchMemory 调用记录。</p>`;
+    : `<p class="hint">还没有 search_memory 调用记录。</p>`;
 
   $("#tab-usage").innerHTML = `
-    <p class="hint">口径：<strong>暴露</strong> = 标题出现在本次请求的 <code>&lt;memory_overview&gt;</code>；<strong>读取</strong> = <code>GetMemory</code> / <code>SearchMemory</code> 实际返回正文（搜索命中是其中 <code>SearchMemory</code> 的部分）。暴露只是看到标题，不算使用；排序热度 = 读取 × 3 + 搜索命中 × 2。</p>
+    <p class="hint">口径：<strong>暴露</strong> = 标题出现在本次请求的 <code>&lt;memory_overview&gt;</code>；<strong>读取</strong> = <code>get_memory</code> / <code>search_memory</code> 实际返回正文（搜索命中是其中 <code>search_memory</code> 的部分）。暴露只是看到标题，不算使用；排序热度 = 读取 × 3 + 搜索命中 × 2。</p>
     <div class="usage-funnel">
       <div class="usage-step"><span>携带概览的请求（暴露条次）</span><strong>${u.exposedTotal ?? 0}</strong><em>${u.exposedSessions ?? 0} 个会话</em></div>
       <div class="usage-step"><span>实际读取正文（条次）</span><strong>${u.retrievedTotal ?? 0}</strong><em>${u.retrievedSessions ?? 0} 个会话 · ${u.usedMemories ?? 0} 条记忆</em></div>
-      <div class="usage-step"><span>其中 SearchMemory 命中</span><strong>${u.searchHitTotal ?? 0}</strong><em>共搜索 ${u.searchesTotal ?? 0} 次 · 零命中 ${u.searchesZeroHit ?? 0} 次</em></div>
+      <div class="usage-step"><span>其中 search_memory 命中</span><strong>${u.searchHitTotal ?? 0}</strong><em>共搜索 ${u.searchesTotal ?? 0} 次 · 零命中 ${u.searchesZeroHit ?? 0} 次</em></div>
     </div>
     <div class="usage-kpi">
       <span><strong>${u.exposedOnly ?? 0}</strong> 只看未取</span>

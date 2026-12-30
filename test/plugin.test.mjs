@@ -84,6 +84,13 @@ describe("OpenCode plugin: context injection", () => {
       assert.match(text1, /^<memory_overview>\n/);
       assert.match(text1, /<\/memory_overview>$/);
       assert.match(text1, /Memory overview/);
+      // Code Mode call syntax is carried in every injected overview so models
+      // do not have to guess the `tools.memory.<name>` form.
+      assert.match(text1, /await tools\.memory\.search_memory\(\{ query: "\.\.\." \}\)/);
+      assert.match(text1, /await tools\.memory\.get_memory\(\{ titles: \["\.\.\."\] \}\)/);
+      assert.match(text1, /await tools\.memory\.save_memory\(\{ \.\.\. \}\)/);
+      assert.match(text1, /await tools\.memory\.delete_memory\(\{ id \}\)/);
+      assert.doesNotMatch(text1, /(^|[^.\w])memory\.search_memory/);
       assert.match(text1, /回答语言偏好/);
       assert.match(text1, /项目构建命令/);
       assert.match(text1, /Global \(1\):/);

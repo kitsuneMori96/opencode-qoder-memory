@@ -79,7 +79,7 @@ function recordMemoryRead(store, tool, memories, options = {}) {
     if (ids.length > 0) {
       store.recordMemoryUsage?.(ids, { kind: "retrieved", tool, sessionId });
     }
-    if (tool === "SearchMemory") {
+    if (String(tool ?? "").toLowerCase().replace(/_/g, "") === "searchmemory") {
       // Log every search, including zero-hit ones, to surface vocabulary gaps.
       store.recordMemorySearch?.({
         query: options.query ?? "",
@@ -114,37 +114,58 @@ export function initMcpRuntime(store) {
   }
 }
 
+// Code Mode exposes MCP tools as `tools.<server>.<tool name>`, so the tool
+// names are lowercase snake_case. The old PascalCase names remain callable as
+// aliases for older prompts/clients and are normalized for telemetry.
+const TOOL_ALIASES = new Map([
+  ["get_memory", "get_memory"],
+  ["search_memory", "search_memory"],
+  ["save_memory", "save_memory"],
+  ["delete_memory", "delete_memory"],
+  ["GetMemory", "get_memory"],
+  ["SearchMemory", "search_memory"],
+  ["SaveMemory", "save_memory"],
+  ["DeleteMemory", "delete_memory"],
+]);
+
+export function canonicalToolName(name) {
+  return TOOL_ALIASES.get(String(name ?? "").trim()) || null;
+}
+
 export async function executeTool(store, name, args = {}) {
   const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const rawName = String(name ?? "");
+  const tool = canonicalToolName(rawName);
+  const recordedName = tool ?? rawName;
   const ok = (text) => {
-    recordMcpCall(store, name, true);
+    recordMcpCall(store, recordedName, true);
     return okResult(text);
   };
   try {
     store.refreshProjectIdentity?.();
-    if (name === "GetMemory") {
+    if (tool === "get_memory") {
       if (!Array.isArray(input.titles)) throw new MemoryError("titles is required and must be an array of strings");
       const result = store.getMemoriesByTitles(input.titles);
-      recordMemoryRead(store, "GetMemory", result.memories);
+      recordMemoryRead(store, "get_memory", result.memories);
       return ok(renderGetResult(result, input.titles));
     }
-    if (name === "SearchMemory") {
+    if (tool === "search_memory") {
       const result = await store.searchMemory({ query: input.query });
-      recordMemoryRead(store, "SearchMemory", result.memories, { query: result.query });
+      recordMemoryRead(store, "search_memory", result.memories, { query: result.query });
       return ok(renderSearchResult(result));
     }
-    if (name === "SaveMemory") {
+    if (tool === "save_memory") {
       const hasId = input.id != null && String(input.id).trim() !== "";
       const res = hasId ? store.updateMemory(input) : store.createMemory(input);
       return ok(`${res.message}\nid: ${res.id}`);
     }
-    if (name === "DeleteMemory") {
+    if (tool === "delete_memory") {
       const res = store.deleteMemory({ id: input.id });
       return ok(`${res.message}\nid: ${res.id}`);
     }
-    throw new MemoryError(`unknown memory tool: ${String(name)}`);
+    throw new MemoryError(`unknown memory tool: ${rawName}`);
   } catch (err) {
-    recordMcpCall(store, name, false, err?.message ?? err);
+    recordMcpCall(store, recordedName, false, err?.message ?? err);
     return errorResult(err);
   }
 }

@@ -650,7 +650,7 @@ export class MemoryStore {
       .get(title, scope, scopeKey);
     if (existing) {
       throw new MemoryError(
-        `a memory titled "${title}" already exists in the ${scope} scope (id=${existing.id}); pass that id to SaveMemory to update it`,
+        `a memory titled "${title}" already exists in the ${scope} scope (id=${existing.id}); pass that id to save_memory to update it`,
       );
     }
 
@@ -1131,7 +1131,7 @@ export class MemoryStore {
          count = memory_usage_sessions.count + excluded.count,
          last_at = excluded.last_at`,
     );
-    const searchHits = tool === "SearchMemory" ? count : 0;
+    const searchHits = String(tool ?? "").toLowerCase().replace(/_/g, "") === "searchmemory" ? count : 0;
     let updated = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {

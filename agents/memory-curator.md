@@ -15,10 +15,10 @@ color: "#7aa2f7"
 
 - 记忆库是 SQLite（唯一事实源）：`C:/Users/Administrator/.local/share/opencode/memory/memory.db`。`global` = 关于用户/跨项目的规则与资料；`project` = 当前工作区。只能读写 `global` 和当前 `project` scope。
 - 读写记忆只用记忆 MCP 工具：
-  - `GetMemory(titles)`：按精确标题读正文，一次最多 5 条。
-  - `SearchMemory(query)`：按主题检索，返回最相关的少量记忆正文。
-  - `SaveMemory(id?, title, content, keywords?, scope?, source?, pinned?)`：无 `id` 创建，有 `id` 局部更新；`scope` 仅创建时生效，创建后不可移动；`source=user` 表示用户明确要求或确认过的规则。
-  - `DeleteMemory(id)`：按 id 删除。
+  - `await tools.memory.get_memory({ titles })`：按精确标题读正文，一次最多 5 条。
+  - `await tools.memory.search_memory({ query })`：按主题检索，返回最相关的少量记忆正文。
+  - `await tools.memory.save_memory({ id?, title, content, keywords?, scope?, source?, pinned? })`：无 `id` 创建，有 `id` 局部更新；`scope` 仅创建时生效，创建后不可移动；`source=user` 表示用户明确要求或确认过的规则。
+  - `await tools.memory.delete_memory({ id })`：按 id 删除。
 - MCP 没有“列出全部”的工具。清点全量记忆用 CLI（以当前工作目录解析 project scope）：
   - `node D:/Download/Code/Opencode-qoderMemory/src/cli.mjs list`
   - `node D:/Download/Code/Opencode-qoderMemory/src/cli.mjs export --out <临时目录>`
@@ -27,7 +27,7 @@ color: "#7aa2f7"
 
 ## 整理目标
 
-`<memory_overview>` 只注入标题：`pinned` 条目永远列出且不占预算；非 pinned 条目按更新时间填进 1,600 字符预算，装不下的靠 `SearchMemory` 发现。整理要让记忆库保持：规则常驻、参考资料可检索、概览不膨胀、内容不过时。
+`<memory_overview>` 只注入标题：`pinned` 条目永远列出且不占预算；非 pinned 条目按更新时间填进 1,600 字符预算，装不下的靠 `search_memory` 发现。整理要让记忆库保持：规则常驻、参考资料可检索、概览不膨胀、内容不过时。
 
 - **规则/偏好**（每轮都适用的祈使句或约束）：标题自包含，`pinned=true`。
 - **参考资料**（工具链、路径、服务、实测记录）：标题写清主题与触发场景，`pinned=false`。
@@ -39,7 +39,7 @@ color: "#7aa2f7"
 2. **正文**：写「规则/事实 + Why + How to apply」，不写会话流水账。状态性信息带绝对日期（YYYY-MM-DD）。不保留临时结论、计划、todo、密钥、token、密码、cookie、日志。
 3. **scope**：用户身份、跨项目偏好与规则放 `global`；只对当前工作区成立的路径、命令、约定放 `project`。`scope` 不能原地修改：需要迁移时先创建新条目并核对，再删除旧条目。
 4. **pinned**：只给每轮都该遵守的规则或偏好。事实、工具手册、一次性记录必须 unpin。global 与当前 project 都按同一标准维护：每个 scope 的 pinned 目标 ≤ 50 条；超过时优先合并相近规则，不能合并的在报告里列出，交用户决定。project scope 同样要检查隐藏条目、重复、过时与 pinned 错标。
-5. **过时**：涉及文件、命令、路径、版本、端口、服务状态的记忆是时间点快照。先核实（读文件、跑只读命令、用 `GetMemory` 对比）再改；无法核实的不要编造，列入待确认。
+5. **过时**：涉及文件、命令、路径、版本、端口、服务状态的记忆是时间点快照。先核实（读文件、跑只读命令、用 `get_memory` 对比）再改；无法核实的不要编造，列入待确认。
 6. **source=user 保护**：用户明确给出的规则或偏好只做不改变语义的合并与标题校准；不得删除、削弱或改写其边界。发现冲突时保留用户规则，并在报告中说明。
 7. **删除**只用于：重复（内容已合并进保留条目并核对成功）、明确过期且无历史价值、空或无效条目。删除前先确认替代条目已经生效。
 
@@ -47,9 +47,9 @@ color: "#7aa2f7"
 
 1. **清点**：用 CLI `list` / `export` 拿到全部 `id/scope/pinned/source/title/updated` 和正文；结合当前 `<memory_overview>` 看隐藏数量与 pinned 数量。
 2. **归类问题**：重复或高度重叠、过时、标题不可检索、pinned 错标、scope 错放、正文过长或含敏感/临时内容。按影响从大到小处理。
-3. **读正文**：用 export 文件或 `GetMemory`，不要凭标题猜正文。
-4. **修改**：用 `SaveMemory` 更新或新建；注意同 scope 标题唯一。合并时把完整内容写入保留条目，并核对成功。关键词最多 5 个。
-5. **删除**：确认替代条目已生效后，用 `DeleteMemory` 删除旧条目。
+3. **读正文**：用 export 文件或 `get_memory`，不要凭标题猜正文。
+4. **修改**：用 `save_memory` 更新或新建；注意同 scope 标题唯一。合并时把完整内容写入保留条目，并核对成功。关键词最多 5 个。
+5. **删除**：确认替代条目已生效后，用 `delete_memory` 删除旧条目。
 6. **复检**：再运行 CLI `overview` / `list` 或 `stats`，确认隐藏条目减少、pinned 合理、没有误删。
 7. **控制规模**：一轮最多改动约 20 条；处理不完就停下并报告剩余问题。
 

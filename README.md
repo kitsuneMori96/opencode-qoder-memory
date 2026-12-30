@@ -2,7 +2,7 @@
 
 给 OpenCode 用的本地持久记忆系统，核心离线可用、零运行时依赖（仅 Node 内置模块）：
 
-- **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `GetMemory` / `SearchMemory` / `SaveMemory` / `DeleteMemory` 四个工具，并把简短读写原则作为 MCP `instructions` 注入。
+- **MCP 服务**（`src/server.mjs`，stdio JSON-RPC）：提供 `get_memory` / `search_memory` / `save_memory` / `delete_memory` 四个工具（旧 PascalCase 名保留为兼容别名），并把简短读写原则作为 MCP `instructions` 注入。
 - **OpenCode 插件**（`plugin/index.js` → `src/plugin.mjs`）：`context` hook 只注入一份紧凑、稳定的记忆概览（按 global/project 列标题）；不往 user 消息贴任何动态召回，正文由模型按需调用工具读取；不再有自动反思 LLM。
 - **存储**：SQLite（`node:sqlite`，WAL + FTS5，中文双字切分）为唯一事实源；不自动写 Markdown 镜像，需要时用 CLI `export` 按需导出。
 - **管理 Web**（`src/web.mjs` + `web/`）：本地浏览器管理台，可视化查看插件 / MCP 运行状态与记忆统计，并直接增删改、置顶记忆。
@@ -17,10 +17,10 @@
 
 `kv` 表仅存概览版本号。
 
-- `GetMemory(titles)`：按精确标题读取正文（大小写不敏感，1–5 个）。
-- `SearchMemory(query)`：一句完整的主题描述。查询先过滤问句虚词（`怎么/什么/如何/怎么办` 等）与孤立单字，避免「记忆怎么写」这类标题被问句误命中；FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；在相关度相同或接近时，历史使用热度（读取 × 3 + 搜索命中 × 2，不含仅暴露）作为有上限的加权参与排序，不会压过更相关的字段命中；仅当没有字段命中时才用正文结果，并按 bm25 归一化分数 + 使用热度排序，裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；默认返回最多 3 条正文。
-- `SaveMemory(id?, title, content, keywords?, scope?, source?, pinned?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`；`pinned=true` 表示始终出现在概览。
-- `DeleteMemory(id)`：按 id 删除。提示词约束只在用户要求或记录明确过时/冲突时使用。
+- `get_memory(titles)`（Code Mode：`await tools.memory.get_memory({ titles })`）：按精确标题读取正文（大小写不敏感，1–5 个）。
+- `search_memory(query)`（Code Mode：`await tools.memory.search_memory({ query })`）：一句完整的主题描述。查询先过滤问句虚词（`怎么/什么/如何/怎么办` 等）与孤立单字，避免「记忆怎么写」这类标题被问句误命中；FTS5 召回后，标题/关键词命中的记忆优先于仅正文命中；在相关度相同或接近时，历史使用热度（读取 × 3 + 搜索命中 × 2，不含仅暴露）作为有上限的加权参与排序，不会压过更相关的字段命中；仅当没有字段命中时才用正文结果，并按 bm25 归一化分数 + 使用热度排序，裁掉与最佳命中 bm25 分数差距过大的弱尾，避免把无关长正文塞进上下文；默认返回最多 3 条正文。
+- `save_memory(id?, title, content, keywords?, scope?, source?, pinned?)`：无 `id` 创建，有 `id` 更新（部分字段更新）；`scope` 默认 `project`，仅创建时可设，创建后不可移动；`source` 默认 `auto`；`pinned=true` 表示始终出现在概览。
+- `delete_memory(id)`：按 id 删除。提示词约束只在用户要求或记录明确过时/冲突时使用。
 
 不再包含：类目体系、`usage_scenario`、短期摘要、`session_reflections`、embeddings / 向量检索、自动 Markdown 镜像、自动反思 LLM、`UpdateMemory` 的 `action/append` 分支、`source=user` 写入保护状态机。
 
@@ -77,8 +77,8 @@ test/              node:test 测试（store / MCP stdio / plugin / web）
 
 ## 注入策略（`src/plugin.mjs`）
 
-- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按使用热度（读取 × 3 + 搜索命中 × 2，不含暴露；同分按更新时间）排序后填满预算，展示不下的由 `SearchMemory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
-- **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `GetMemory`（精确标题）或 `SearchMemory`（主题检索）时进入上下文。
+- **常驻系统块（唯一注入）**：每次请求推入字节级稳定的 `<memory_overview>` 块，内含 `Memory overview` + 一行 Code Mode 精确调用示例（`tools.memory.search_memory` 等，避免模型写成 `memory.search_memory`）+ `Global (显示数/总数):` + `Project (...):` 标题列表。概览总预算默认 1,600 字符（`OPENCODE_MEMORY_OVERVIEW_BUDGET`），每 scope 条数上限默认 100；`pinned` 记忆（行为规则/偏好）永远列出且不占预算，其余参考类记忆按使用热度（读取 × 3 + 搜索命中 × 2，不含暴露；同分按更新时间）排序后填满预算，展示不下的由 `search_memory` 按需检索，`(显示数/总数)` 会提示还有未列出的条目。project scope 最多占预算的 35%，避免项目记忆挤掉全局规则。不带项目路径、正文、元信息或统计说明。仅在新用户回合且概览版本变化时重建，工具循环中途不变，保持 prompt cache 命中。
+- **设计假设**：记忆标题写成自包含的规则/触发场景摘要（如「回复一律用中文」「改完代码即提交并推送」），因此完整标题列表本身就能让模型判断哪些规则当下适用、哪些主题需要进一步读取；正文只在模型调用 `get_memory`（精确标题）或 `search_memory`（主题检索）时进入上下文。
 - **不改写消息**：不向 user/assistant 消息追加任何内容，不做按轮动态召回，避免无关旧记忆被塞进每轮上下文。
 - **防重复**：系统块带 `metadata.opencodeMemory = "system"`，推入前先移除旧副本；若 system 已含相同概览则跳过。
 - **压缩后**（`compaction` hook）重置会话注入状态。
@@ -142,10 +142,10 @@ node src/cli.mjs web --project D:/Download/Code/Opencode-qoderMemory --port 8788
 
 **记忆使用如何统计**（与 `memories` 同一个 SQLite）：
 
-- `memory_usage` / `memory_usage_sessions`：按记忆聚合的 `exposed_count`（暴露）/ `retrieved_count`（读取正文）/ `search_hit_count`（其中 `SearchMemory` 命中）/ `last_used_at`，以及按会话去重的次数；`exposed_last_at` / `retrieved_last_at` 记录最近时间。`active_sessions` 由插件在 `context` hook 记录最近活跃会话，供不带 session id 的 MCP 工具调用归属（同项目优先，近似时间窗口）。
-- `memory_search_log`：每次 `SearchMemory` 的查询、命中数与返回的记忆 id（含零命中），用于反推关键词缺口。
+- `memory_usage` / `memory_usage_sessions`：按记忆聚合的 `exposed_count`（暴露）/ `retrieved_count`（读取正文）/ `search_hit_count`（其中 `search_memory` 命中）/ `last_used_at`，以及按会话去重的次数；`exposed_last_at` / `retrieved_last_at` 记录最近时间。`active_sessions` 由插件在 `context` hook 记录最近活跃会话，供不带 session id 的 MCP 工具调用归属（同项目优先，近似时间窗口）。
+- `memory_search_log`：每次 `search_memory` 的查询、命中数与返回的记忆 id（含零命中），用于反推关键词缺口。
 - **暴露**：插件在每次请求实际把概览挂入 `system` 时，按概览里的记忆 id 累加暴露；只看到标题不算使用。
-- **读取**：MCP 的 `GetMemory` / `SearchMemory` 成功返回正文时，按返回的记忆 id 累加读取；`SearchMemory` 同时累加搜索命中并写搜索日志。失败调用与空结果不计读取。
+- **读取**：MCP 的 `get_memory` / `search_memory` 成功返回正文时，按返回的记忆 id 累加读取；`search_memory` 同时累加搜索命中并写搜索日志。失败调用与空结果不计读取。
 - 使用热度 = `读取 × 3 + 搜索命中 × 2`，仅用于搜索与概览排序；暴露不参与，避免「暴露越多越靠前」的自增强循环。`OPENCODE_MEMORY_USAGE=0` 可关闭插件侧的暴露与活跃会话记录。
 - `/api/state` 额外返回 `usage.summary`（总暴露/读取/搜索命中、已读取记忆数、只看未取、从未暴露、仅搜索命中、从未读取、会话数、搜索次数与零命中数）、`usage.recentSearches`（最近 20 条搜索）、每条记忆的 `usage` 与 `usageScore`。
 - 尚未实现：回答引用（标题/关键词/正文重合或 LLM 评审）检测、写入/删除生命周期时间线；当前口径只回答「模型有没有看到标题、有没有取回正文、搜索是否命中」。
